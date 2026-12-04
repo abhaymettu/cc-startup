@@ -167,14 +167,18 @@ function stripComment(line) {
 // content indent itself.
 function blockScalar(style, chomp, continuation, explicitIndent = null) {
   const lines = [...continuation];
+  const filled = lines.filter((line) => line.trim());
+  if (filled.length === 0 && explicitIndent === null) return '';
+  const indent = explicitIndent ?? Math.min(...filled.map((line) => line.match(/^\s*/u)[0].length));
+  // A whitespace-only line is empty only up to the block indent; spaces past it are content.
+  const empty = (line) => line.trim() === '' && line.length <= indent;
   let trailing = 0;
-  while (lines.length > 0 && lines[lines.length - 1].trim() === '') {
+  while (lines.length > 0 && empty(lines[lines.length - 1])) {
     lines.pop();
     trailing += 1;
   }
   if (lines.length === 0) return '';
-  const indent = explicitIndent ?? Math.min(...lines.filter((line) => line.trim()).map((line) => line.match(/^\s*/u)[0].length));
-  const body = lines.map((line) => (line.trim() === '' ? '' : line.slice(indent)));
+  const body = lines.map((line) => (empty(line) ? '' : line.slice(indent)));
   let text;
   if (style === '|') {
     text = body.join('\n');

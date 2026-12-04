@@ -657,3 +657,25 @@ test('C81 C101 V18 interpreter arguments, combined flags, heredocs and fd redire
   ];
   for (const [command, label] of cases) assert.equal(hookLabel(command), label, command);
 });
+
+test('C81 C101 V19 sh -c positional parameters are data, never a name', async () => {
+  const { hookLabel } = await import('../src/settings.js');
+  const cases = [
+    [`sh -c 'printf %s "$1"' sh 'skliveABCXY'`, 'printf'],
+    [`bash -c 'run.sh "$@"' bash skliveABCXY other`, 'run.sh'],
+    [`sh -c 'printf x' sh skliveABCXY; tail -n1 log`, 'tail'],
+    [`sh -c 'true' sh skliveABCXY && check.py`, 'check.py'],
+  ];
+  for (const [command, label] of cases) assert.equal(hookLabel(command), label, command);
+  for (const [command] of cases) assert.ok(!hookLabel(command).includes('skliveABCXY'), command);
+});
+
+test('C96 C106 V20 YAML whitespace-only lines deeper than the block indent are content', async () => {
+  const { parseFrontmatter } = await import('../src/listings.js');
+  const desc = (yaml) => parseFrontmatter(`---\nname: x\ndescription: ${yaml}---\n`).description;
+  // Expected strings are PyYAML 6 output for the same documents.
+  assert.equal(desc('|-1\n alpha beta\n     \n'), 'alpha beta\n    ');
+  assert.equal(desc('|\n  a\n     \n'), 'a\n   \n');
+  assert.equal(desc('|+1\n a\n   \n'), 'a\n  \n');
+  assert.equal(desc('>1\n a\n   \n b\n'), 'a\n  \nb\n');
+});

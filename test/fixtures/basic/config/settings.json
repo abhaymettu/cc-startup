@@ -7,7 +7,7 @@
           {
             "type": "command",
             "name": "mid hook",
-            "command": "./hooks/sleep-hook.sh mid 0.4",
+            "command": "./hooks/sleep-hook.sh mid 0.6",
             "timeout": 5
           },
           {
