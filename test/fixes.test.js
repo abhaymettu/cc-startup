@@ -642,3 +642,18 @@ test('C96 C106 V17 YAML block indentation indicators keep the extra indent', asy
   assert.equal(desc('|1+\n  foo\n\n'), ' foo\n\n');
   assert.equal(desc('>-2\n    a\n   b\n'), '  a\n b');
 });
+
+test('C81 C101 V18 interpreter arguments, combined flags, heredocs and fd redirects never become a name', async () => {
+  const { hookLabel } = await import('../src/settings.js');
+  const cases = [
+    ['node -e sekrit', 'node'],
+    ["node -pe 'sekrit'", 'node'],
+    ['perl -pe "s/a/b/" f.txt', 'perl'],
+    ["python3 -W ignore -c 'x'", 'python3'],
+    ['python3 -m sekritmod', 'python3'],
+    ['python3 /x/hooks/check.py', 'check.py'],
+    ['cmd >& file.sh', 'cmd'],
+    ['bash <<EOF\nsekritword\nEOF', 'bash'],
+  ];
+  for (const [command, label] of cases) assert.equal(hookLabel(command), label, command);
+});
