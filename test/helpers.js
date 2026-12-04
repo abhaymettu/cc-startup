@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -7,6 +7,21 @@ import { fileURLToPath } from 'node:url';
 
 export const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 export const BIN = path.join(REPO_ROOT, 'bin', 'cc-startup.js');
+
+// Extra allowance for upper timing bounds on a loaded machine: 20 times the median cost of
+// spawning `sh -c true`, measured once per test process. On an idle box this is tens of ms;
+// lower bounds stay strict. CC_STARTUP_TEST_SLACK_MS overrides it.
+export const TIMING_SLACK_MS = (() => {
+  if (process.env.CC_STARTUP_TEST_SLACK_MS) return Number(process.env.CC_STARTUP_TEST_SLACK_MS);
+  const samples = [];
+  for (let i = 0; i < 7; i += 1) {
+    const start = performance.now();
+    spawnSync('/bin/sh', ['-c', 'true']);
+    samples.push(performance.now() - start);
+  }
+  samples.sort((a, b) => a - b);
+  return Math.round(20 * samples[3]);
+})();
 
 export function fixturePath(name) {
   return path.join(REPO_ROOT, 'test', 'fixtures', ...name.split('/'));

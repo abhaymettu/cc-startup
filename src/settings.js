@@ -161,7 +161,9 @@ const WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'env', 'exec', 'command',
 export function hookLabel(command) {
   const words = String(command)
     // Drop redirect targets (`> out.sh`, `2>>log`, `< in.sh`) before picking a word.
-    .replace(/\d*[<>]+&?\s*\S+/gu, ' ')
+    .replace(/(^|[\s;&|])\d*[<>]+[&|]?\s*\S+|[<>]+[&|]?\s*\S+/gu, '$1 ')
+    // Inline code given to an interpreter (`node -e '...'`, `python3 -c "..."`) is never a name.
+    .replace(/((?:^|\/|\s)(?:node|deno|bun|python[0-9.]*|ruby|perl|php)\s+(?:-e|-c|-p|-r|--eval|--print))\s+('[^']*'|"(?:[^"\\]|\\.)*"|\S+)/gu, '$1 ')
     .split(/[\s;&|()]+/u)
     .map((word) => word.replace(/^['"]+|['"]+$/gu, ''))
     .filter((word) => word && !word.startsWith('-') && !/[<>=]/u.test(word) && !/^\d+$/u.test(word));
@@ -169,5 +171,7 @@ export function hookLabel(command) {
   const script = words.find((word) => SCRIPT_EXT.test(word));
   if (script) return base(script);
   const program = words.find((word) => !(word.startsWith('$') && !word.includes('/')) && !WRAPPERS.has(base(word)));
-  return program ? base(program) : 'hook';
+  if (program) return base(program);
+  const wrapper = words.find((word) => WRAPPERS.has(base(word)));
+  return wrapper ? base(wrapper) : 'hook';
 }

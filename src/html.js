@@ -236,10 +236,8 @@ function tokenRows(items, scaleTokens, ghosts) {
     if (kept.length > 3) shown.push(`+${kept.length - 3} more`);
     const cuts = all.filter((item) => ghosts.has(item.id))
       .map((item) => `<s class="ghost">cut: ${escapeHtml(item.name)} ${escapeHtml(fmt.format(item.tokens))}</s>`);
-    const line = shown.length || cuts.length
-      ? `<div class="row sub"><span></span><span></span><span class="items">${shown.join(' · ')}${shown.length && cuts.length ? ' · ' : ''}</span><span></span></div>`
-      : '';
-    const sub = line && cuts.length ? line.replace('</span><span></span></div>', `${cuts.join(' · ')}</span><span></span></div>`) : line;
+    const listed = [...shown, ...cuts].join(' · ');
+    const sub = listed ? `<div class="row sub"><span></span><span></span><span class="items">${listed}</span><span></span></div>` : '';
     return `<div class="row"><span class="kind">${escapeHtml(kind === 'hook' ? 'hook' : kind)}</span><span class="name">${escapeHtml(label)}</span><span class="track">${segs}${ghostSegs}</span><span class="value">${escapeHtml(fmt.format(total))} tok <span class="why">${kept.length} ${kept.length === 1 ? 'item' : 'items'}${cut ? `, ${cut} cut` : ''}</span></span></div>${sub}`;
   });
   return `<div class="rows" role="img" aria-label="Startup context token bars">\n${out.join('\n')}\n</div>`;
