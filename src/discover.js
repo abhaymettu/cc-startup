@@ -17,6 +17,7 @@ export async function discoverAll({ cwd, configDir, managedDir, home }) {
   const pluginResult = await loadPlugins({
     configDir,
     enabledPlugins: settings.enabledPlugins,
+    cwd,
   });
   const memory = await discoverMemory({ configDir, cwd, managedDir, home });
   const listings = await discoverListings({
@@ -100,14 +101,15 @@ async function discoverMcp({ cwd, configDir, home, settings, plugins }) {
   const candidates = [];
 
   for (const plugin of plugins) {
-    if (!plugin.mcp) continue;
-    candidates.push(...serverCandidates(plugin.mcp, {
-      file: plugin.mcpPath,
-      source: `plugin:${plugin.name}`,
-      scope: 'plugin',
-      scopeRank: 0,
-      pluginRoot: plugin.installPath,
-    }));
+    for (const { file, data } of plugin.mcpFiles) {
+      candidates.push(...serverCandidates(data, {
+        file,
+        source: `plugin:${plugin.name}`,
+        scope: 'plugin',
+        scopeRank: 0,
+        pluginRoot: plugin.installPath,
+      }));
+    }
   }
 
   const userPath = claudeJsonPath(configDir, home);

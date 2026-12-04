@@ -1,8 +1,8 @@
 import path from 'node:path';
 import { extractSessionHooks } from './settings.js';
-import { isPlainObject, readJsonFile } from './util.js';
+import { isPlainObject, malformed, readJsonFile } from './util.js';
 
-export async function loadPlugins({ configDir, enabledPlugins }) {
+export async function loadPlugins({ configDir, enabledPlugins, cwd }) {
   const installedPath = path.join(configDir, 'plugins', 'installed_plugins.json');
   const installed = await readJsonFile(installedPath);
   const sources = [{
@@ -21,7 +21,7 @@ export async function loadPlugins({ configDir, enabledPlugins }) {
     .sort();
 
   for (const name of names) {
-    const installPath = findInstallPath(installed.data, name, configDir);
+    const installPath = findInstallPath(installed.data, name, configDir, cwd);
     if (!installPath) {
       sources.push({
         kind: 'plugin',
@@ -33,36 +33,48 @@ export async function loadPlugins({ configDir, enabledPlugins }) {
       continue;
     }
 
-    const plugin = { name, installPath };
-    const hooksPath = path.join(installPath, 'hooks', 'hooks.json');
-    const hooksFile = await readJsonFile(hooksPath);
-    sources.push({
-      kind: 'plugin-hooks',
-      source: `plugin:${name}`,
-      path: hooksPath,
-      present: hooksFile.present,
-    });
-    if (hooksFile.present) {
-      const hooksValue = Object.hasOwn(hooksFile.data, 'hooks') ? hooksFile.data.hooks : hooksFile.data;
-      const extracted = extractSessionHooks(hooksValue, {
-        file: hooksPath,
-        source: `plugin:${name}`,
-        pluginRoot: installPath,
-      });
+    const plugin = { name, installPath, mcpFiles: [] };
+    const source = `plugin:${name}`;
+    const manifestPath = path.join(installPath, '.claude-plugin', 'plugin.json');
+    const manifest = await readJsonFile(manifestPath);
+    sources.push({ kind: 'plugin-manifest', source, path: manifestPath, present: manifest.present });
+
+    // Hooks: hooks/hooks.json, plus plugin.json `hooks` given inline or as a path.
+    const hookFiles = [path.join(installPath, 'hooks', 'hooks.json')];
+    const inlineHooks = [];
+    if (manifest.present && manifest.data.hooks !== undefined) {
+      const value = manifest.data.hooks;
+      if (typeof value === 'string') hookFiles.push(resolveInPlugin(value, installPath));
+      else if (isPlainObject(value)) inlineHooks.push(value);
+      else malformed(manifestPath, 'hooks is neither an object nor a path');
+    }
+    for (const hooksPath of [...new Set(hookFiles)]) {
+      const hooksFile = await readJsonFile(hooksPath);
+      sources.push({ kind: 'plugin-hooks', source, path: hooksPath, present: hooksFile.present });
+      if (hooksFile.present) addHooks(hooksFile.data, hooksPath);
+    }
+    for (const value of inlineHooks) addHooks(value, manifestPath);
+
+    function addHooks(data, file) {
+      const hooksValue = Object.hasOwn(data, 'hooks') ? data.hooks : data;
+      const extracted = extractSessionHooks(hooksValue, { file, source, pluginRoot: installPath });
       hooks.push(...extracted.hooks);
       skippedHooks.push(...extracted.skippedHooks);
     }
 
-    const mcpPath = path.join(installPath, '.mcp.json');
-    const mcpFile = await readJsonFile(mcpPath);
-    sources.push({
-      kind: 'plugin-mcp',
-      source: `plugin:${name}`,
-      path: mcpPath,
-      present: mcpFile.present,
-    });
-    plugin.mcpPath = mcpPath;
-    plugin.mcp = mcpFile.present ? mcpFile.data : null;
+    // Servers: .mcp.json in either the `mcpServers` or the flat form, plus plugin.json `mcpServers`.
+    const mcpPaths = [path.join(installPath, '.mcp.json')];
+    if (manifest.present && manifest.data.mcpServers !== undefined) {
+      const value = manifest.data.mcpServers;
+      if (typeof value === 'string') mcpPaths.push(resolveInPlugin(value, installPath));
+      else if (isPlainObject(value)) plugin.mcpFiles.push({ file: manifestPath, data: { mcpServers: value } });
+      else malformed(manifestPath, 'mcpServers is neither an object nor a path');
+    }
+    for (const mcpPath of [...new Set(mcpPaths)]) {
+      const mcpFile = await readJsonFile(mcpPath);
+      sources.push({ kind: 'plugin-mcp', source, path: mcpPath, present: mcpFile.present });
+      if (mcpFile.present) plugin.mcpFiles.push({ file: mcpPath, data: normalizeMcp(mcpFile.data, mcpPath) });
+    }
     plugin.skillsDir = path.join(installPath, 'skills');
     plugin.agentsDir = path.join(installPath, 'agents');
     plugins.push(plugin);
@@ -71,11 +83,31 @@ export async function loadPlugins({ configDir, enabledPlugins }) {
   return { sources, plugins, hooks, skippedHooks };
 }
 
-function findInstallPath(data, name, configDir) {
+function resolveInPlugin(value, installPath) {
+  const expanded = value.replace(/\$\{CLAUDE_PLUGIN_ROOT\}/gu, installPath);
+  return path.resolve(installPath, expanded);
+}
+
+function normalizeMcp(data, file) {
+  if (Object.hasOwn(data, 'mcpServers')) return data;
+  const values = Object.values(data);
+  const looksLikeServers = values.length > 0 && values.every((value) => isPlainObject(value)
+    && (typeof value.command === 'string' || typeof value.url === 'string' || typeof value.type === 'string'));
+  if (values.length === 0) return { mcpServers: {} };
+  if (!looksLikeServers) malformed(file, 'neither an mcpServers object nor a map of servers');
+  return { mcpServers: data };
+}
+
+// installed_plugins.json v2 can hold several installs of one plugin: one at user scope and
+// others for specific projects. Use this project's install, else the user install.
+function findInstallPath(data, name, configDir, cwd) {
   if (!isPlainObject(data) || !isPlainObject(data.plugins)) return null;
-  const entries = data.plugins[name];
-  if (!Array.isArray(entries) || entries.length === 0) return null;
-  const first = entries[0];
+  const entries = (Array.isArray(data.plugins[name]) ? data.plugins[name] : []).filter(isPlainObject);
+  if (entries.length === 0) return null;
+  const forProject = entries.find((entry) => entry.projectPath && cwd && path.resolve(entry.projectPath) === path.resolve(cwd));
+  const forUser = entries.find((entry) => !entry.projectPath && (entry.scope === undefined || entry.scope === 'user'));
+  const first = forProject || forUser;
+  if (!first) return null;
   if (!isPlainObject(first) || typeof first.installPath !== 'string' || first.installPath.length === 0) {
     return null;
   }

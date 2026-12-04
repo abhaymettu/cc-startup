@@ -139,6 +139,7 @@ export function formatCutList(report, htmlPath) {
     ...cutLines(report.cuts.token, (cut) => String(cut.tokens)),
     'Plugin cuts (approximate tokens, longest hook or server ms):',
     ...pluginLines(report.cuts.plugin || []),
+    ...failedLines(report.items || []),
     `HTML: ${htmlPath}`,
   ];
   return `${lines.join('\n')}\n`;
@@ -149,6 +150,12 @@ function cutLines(cuts, value) {
   return cuts.slice(0, 10).map((cut, index) => (
     `${index + 1}. ${value(cut)}  ${cut.kind}  ${cut.name}  ${cut.source}`
   ));
+}
+
+function failedLines(items) {
+  const failed = items.filter((item) => item.ran === false);
+  if (failed.length === 0) return [];
+  return ['Failed (not in the rankings):', ...failed.map((item) => `  ${item.kind}  ${item.name}  ${item.source}  ${item.reason}`)];
 }
 
 function pluginLines(entries) {

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
-import { roundMs } from './util.js';
+import { roundMs, trackChild } from './util.js';
 
 export function runHooks(hooks, { cwd, timeoutMs = null, profileStart }) {
   return Promise.all(hooks.map((hook) => startHook(hook, { cwd, timeoutMs, profileStart })));
@@ -28,6 +28,7 @@ function startHook(hook, { cwd, timeoutMs, profileStart }) {
     hook._stdout = '';
     return Promise.resolve(hook);
   }
+  trackChild(child);
 
   return new Promise((resolve) => {
     const stdoutChunks = [];
@@ -53,8 +54,16 @@ function startHook(hook, { cwd, timeoutMs, profileStart }) {
       spawnFailed = true;
       settle(null, null);
     });
+    // The hook is done when its shell exits. A process it put in the background may keep stdout
+    // open; give the pipe a short drain window instead of waiting for it, and leave that process alone.
+    let exited = null;
+    child.on('exit', (code, signal) => {
+      exited = { code, signal, endMs: offset() };
+      clearTimeout(timeout);
+      setTimeout(() => settle(code, signal), 100);
+    });
     child.on('close', (code, signal) => {
-      settle(code, signal);
+      settle(exited ? exited.code : code, exited ? exited.signal : signal);
     });
 
     const input = {
@@ -75,11 +84,12 @@ function startHook(hook, { cwd, timeoutMs, profileStart }) {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
-      if (killTimer) clearTimeout(killTimer);
 
       const stdout = Buffer.concat(stdoutChunks);
       const stderr = Buffer.concat(stderrChunks);
-      hook.endMs = offset();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      hook.endMs = exited ? exited.endMs : offset();
       hook.exitCode = code === null ? undefined : code;
       hook.signal = signal || undefined;
       hook.stdoutBytes = stdout.length;

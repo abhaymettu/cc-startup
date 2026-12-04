@@ -8,6 +8,7 @@ import { buildReport, formatCutList, markNotRun } from './report.js';
 import { runHooks } from './run-hooks.js';
 import { runMcpServers } from './run-mcp.js';
 import { applyTokenCounts } from './tokens.js';
+import { installInterruptCleanup } from './util.js';
 import { defaultManagedDir, expandHome, MalformedInputError, malformed } from './util.js';
 
 const VERSION = '0.1.0';
@@ -41,6 +42,7 @@ export async function runCli(argv, io = process) {
       markNotRun(discovery.items);
     } else {
       const profileStart = performance.now();
+      installInterruptCleanup();
       const hookRuns = runHooks(discovery.hooks, {
         cwd,
         timeoutMs: options.timeoutMs,

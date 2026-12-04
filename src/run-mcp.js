@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
-import { roundMs } from './util.js';
+import { roundMs, trackChild } from './util.js';
 
 export function runMcpServers(servers, { cwd, timeoutMs = null, profileStart, version }) {
   return Promise.all(servers.map((server) => startServer(server, {
@@ -30,6 +30,7 @@ function startServer(server, { cwd, timeoutMs, profileStart, version }) {
     server.stderrTail = '';
     return Promise.resolve(server);
   }
+  trackChild(child);
 
   return new Promise((resolve) => {
     const pending = new Map();
@@ -104,6 +105,7 @@ function startServer(server, { cwd, timeoutMs, profileStart, version }) {
     }
 
     function handleLine(line) {
+      if (line.trim() === '') return;
       let message;
       try {
         message = JSON.parse(line);
@@ -135,6 +137,11 @@ function startServer(server, { cwd, timeoutMs, profileStart, version }) {
         initializeDone = true;
         server.initMs = offset();
         send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+        const capabilities = message.result && typeof message.result === 'object' ? message.result.capabilities : null;
+        if (!capabilities || typeof capabilities !== 'object' || !Object.hasOwn(capabilities, 'tools')) {
+          succeed();
+          return;
+        }
         sendToolsList();
         return;
       }
@@ -165,6 +172,12 @@ function startServer(server, { cwd, timeoutMs, profileStart, version }) {
 
     function fail(reason) {
       if (settled) return;
+      if (initializeDone) {
+        // initialize answered, so the server started; what went wrong after is a note, not a failed run.
+        server.note = `tools/list: ${reason}`;
+        succeed();
+        return;
+      }
       settled = true;
       clearTimeout(timeout);
       server.endMs = offset();

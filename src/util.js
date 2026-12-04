@@ -55,11 +55,16 @@ export async function readJsonFile(file) {
   return { present: true, data };
 }
 
-export async function readTextFile(file) {
+export const NOT_A_FILE = Symbol('not a file');
+
+// null when absent. With allowNotFile, a directory (or a path through a file) gives NOT_A_FILE
+// instead of the malformed-input exit: used for @imports and listing probes, never for config files.
+export async function readTextFile(file, { allowNotFile = false } = {}) {
   try {
     return await fs.readFile(file, 'utf8');
   } catch (error) {
     if (error && error.code === 'ENOENT') return null;
+    if (allowNotFile && error && (error.code === 'EISDIR' || error.code === 'ENOTDIR')) return NOT_A_FILE;
     malformed(file, `unreadable: ${error.code || error.message}`);
   }
 }
@@ -97,4 +102,32 @@ export function compareIdsAscending(a, b) {
   if (left < right) return -1;
   if (left > right) return 1;
   return 0;
+}
+
+// Every hook and server process group still running, so an interrupt can take them down with us.
+const liveChildren = new Set();
+
+export function trackChild(child) {
+  if (!child || !child.pid) return;
+  liveChildren.add(child);
+  child.once('exit', () => liveChildren.delete(child));
+}
+
+export function installInterruptCleanup() {
+  const codes = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
+  for (const [signal, code] of Object.entries(codes)) {
+    process.once(signal, () => {
+      for (const child of liveChildren) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+          }
+        }
+      }
+      process.exit(code);
+    });
+  }
 }

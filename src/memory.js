@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { readTextFile } from './util.js';
+import { NOT_A_FILE, readTextFile } from './util.js';
 
 export async function discoverMemory({ configDir, cwd, managedDir, home }) {
   const items = [];
@@ -45,15 +45,15 @@ export async function discoverMemory({ configDir, cwd, managedDir, home }) {
       let item = byPath.get(importedPath);
       let importedText = contents.get(importedPath);
       if (!item) {
-        importedText = await readTextFile(importedPath);
-        if (importedText === null) {
+        importedText = await readTextFile(importedPath, { allowNotFile: true });
+        if (importedText === null || importedText === NOT_A_FILE) {
           item = {
             kind: 'memory',
             source: sourceByPath.get(importingFile) || 'project',
             name: `@${importRef}`,
             path: importedPath,
             importedBy: importingFile,
-            skipped: 'not found',
+            skipped: importedText === null ? 'not found' : 'not a file',
             bytes: 0,
             tokens: 0,
           };
