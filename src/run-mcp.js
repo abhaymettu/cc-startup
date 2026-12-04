@@ -113,7 +113,7 @@ function startServer(server, { cwd, timeoutMs, profileStart, version }) {
         fail('non-JSON-RPC output');
         return;
       }
-      if (!message || typeof message !== 'object' || Array.isArray(message)) {
+      if (!message || typeof message !== 'object' || Array.isArray(message) || message.jsonrpc !== '2.0') {
         fail('non-JSON-RPC output');
         return;
       }
