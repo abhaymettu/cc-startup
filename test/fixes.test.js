@@ -301,3 +301,145 @@ test('D6 S2 all four settings files are read and a hook only in local settings r
   assert.deepEqual(run.report.items.filter((item) => item.kind === 'hook').map((item) => item.source),
     ['managed', 'user', 'project', 'local']);
 });
+
+// Review round 2.
+test('R1 S3 a fast hook is not inflated by the servers spawned after it', async () => {
+  const root = await makeFixture({ 'project/idle.js': 'setTimeout(() => {}, 5000);\n' });
+  await fs.writeFile(path.join(root, 'config', 'settings.json'), JSON.stringify(hooksSettings('true')));
+  const mcpServers = {};
+  for (let i = 0; i < 10; i += 1) mcpServers[`idle${i}`] = { command: process.execPath, args: [path.join(root, 'project', 'idle.js')] };
+  await fs.writeFile(path.join(root, 'config', '.claude.json'), JSON.stringify({ mcpServers }));
+  const run = await runCcStartup(root, { args: ['--timeout-ms', '1500'], timeoutMs: 30000 });
+  assert.equal(run.code, 0, run.stderr);
+  const hook = run.report.items.find((item) => item.kind === 'hook');
+  assert.equal(hook.ran, true);
+  assert.ok(hook.endMs - hook.startMs < 60, `true took ${hook.endMs - hook.startMs} ms beside 10 servers`);
+});
+
+test('R2 S2 plugin.json skills and agents paths are scanned', async () => {
+  const root = await makeFixture({
+    'config/settings.json': { enabledPlugins: { deep: true } },
+    'config/plugins/installed_plugins.json': { version: 2, plugins: { deep: [{ installPath: 'plugins/deep' }] } },
+    'config/plugins/deep/.claude-plugin/plugin.json': { name: 'deep', skills: ['./skills/group', './one-skill'], agents: './more-agents' },
+    'config/plugins/deep/skills/group/a/SKILL.md': '---\nname: grouped-a\ndescription: in a group dir\n---\n',
+    'config/plugins/deep/one-skill/SKILL.md': '---\nname: single\ndescription: a single skill dir\n---\n',
+    'config/plugins/deep/more-agents/helper.md': '---\nname: helper\ndescription: an agent\n---\n',
+  });
+  const run = await runCcStartup(root, { args: ['--no-run'] });
+  assert.equal(run.code, 0, run.stderr);
+  const names = run.report.items.filter((item) => item.source === 'plugin:deep').map((item) => `${item.kind}:${item.name}`).sort();
+  assert.deepEqual(names, ['agent:helper', 'skill:grouped-a', 'skill:single']);
+});
+
+const TOOLS_FAIL_SERVER = (mode) => `
+let b = '';
+process.stdin.on('data', (c) => { b += c; let i;
+  while ((i = b.indexOf('\\n')) >= 0) { const m = JSON.parse(b.slice(0, i)); b = b.slice(i + 1);
+    const send = (o) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...o }) + '\\n');
+    if (m.method === 'initialize') {
+      send({ method: 'ping', id: 2 });
+      send({ id: m.id, result: { capabilities: { tools: {} } } });
+    } else if (m.method === 'tools/list') {
+      if (${JSON.stringify(mode)} === 'error') send({ id: m.id, error: { code: -1, message: 'boom' } });
+      else process.exit(3);
+    } } });
+`;
+
+for (const mode of ['error', 'exit']) {
+  test(`R3 S3 a tools/list ${mode} after initialize keeps ran true with a visible note`, async () => {
+    const root = await makeFixture({ 'project/server.js': TOOLS_FAIL_SERVER(mode) });
+    await fs.writeFile(path.join(root, 'config', '.claude.json'), JSON.stringify({
+      mcpServers: { half: { command: process.execPath, args: [path.join(root, 'project', 'server.js')] } },
+    }));
+    const run = await runCcStartup(root);
+    assert.equal(run.code, 0, run.stderr);
+    const server = run.report.items.find((item) => item.kind === 'mcp');
+    assert.equal(server.ran, true, server.reason);
+    assert.match(server.note, /^tools\/list: /u);
+    assert.match(run.stdout, /half.*tools\/list: /u, 'the note is on stdout');
+    assert.match(run.html, /tools\/list: /u, 'the note is in the chart');
+  });
+}
+
+test('R3 S3 Ctrl-C and a timeout kill the whole process group, grandchildren included', async () => {
+  const root = await makeFixture({});
+  const pidA = path.join(root, 'a.pid');
+  const pidB = path.join(root, 'b.pid');
+  await fs.writeFile(path.join(root, 'config', 'settings.json'), JSON.stringify(hooksSettings(
+    `sh -c 'echo $$ > "${pidA}"; exec sleep 40'; true`,
+  )));
+  const child = spawn(process.execPath, [BIN, '--cwd', path.join(root, 'project'), '--config-dir', path.join(root, 'config'),
+    '--out', path.join(root, 'out')], { env: { PATH: process.env.PATH, HOME: root, CC_STARTUP_MANAGED_DIR: path.join(root, 'managed') }, stdio: 'ignore' });
+  let pid = null;
+  for (let i = 0; i < 50 && !pid; i += 1) {
+    await new Promise((r) => setTimeout(r, 100));
+    pid = Number((await fs.readFile(pidA, 'utf8').catch(() => '')).trim()) || null;
+  }
+  assert.ok(pid && alive(pid), 'vacuous-truth guard: the grandchild started');
+  const exited = new Promise((resolve) => child.on('exit', resolve));
+  child.kill('SIGINT');
+  await exited;
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(!alive(pid), 'grandchild survived Ctrl-C');
+
+  await fs.writeFile(path.join(root, 'config', 'settings.json'), JSON.stringify(hooksSettings(
+    `sh -c 'echo $$ > "${pidB}"; exec sleep 40'; true`,
+  )));
+  const run = await runCcStartup(root, { args: ['--timeout-ms', '500'] });
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(run.report.items.find((item) => item.kind === 'hook').reason, 'timeout');
+  const pid2 = Number((await fs.readFile(pidB, 'utf8')).trim());
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(!alive(pid2), 'grandchild survived the timeout');
+});
+
+test('R3 S5 equal time cuts break ties by id ascending', async () => {
+  const { computeCuts } = await import('../src/report.js');
+  const items = ['hook:user:b', 'hook:user:a', 'hook:user:c'].map((id) => ({ id, kind: 'hook', ran: true, startMs: 0, endMs: 5, name: id, source: 'user' }));
+  assert.deepEqual(computeCuts(items).time.map((cut) => cut.id), ['hook:user:a', 'hook:user:b', 'hook:user:c']);
+});
+
+test('R3 S3 servers run with the project directory as cwd', async () => {
+  const root = await makeFixture({
+    'project/server.js': `require('fs').writeFileSync(require('path').join(__dirname, '..', 'server-cwd.txt'), process.cwd()); setTimeout(() => {}, 5000);\n`,
+  });
+  await fs.writeFile(path.join(root, 'config', '.claude.json'), JSON.stringify({
+    mcpServers: { where: { command: process.execPath, args: [path.join(root, 'project', 'server.js')] } },
+  }));
+  const run = await runCcStartup(root, { args: ['--timeout-ms', '800'] });
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(await fs.realpath(await fs.readFile(path.join(root, 'server-cwd.txt'), 'utf8')), await fs.realpath(path.join(root, 'project')));
+});
+
+test('R4 S7 a hook name never falls back to raw command text', async () => {
+  const { hookLabel } = await import('../src/settings.js');
+  assert.equal(hookLabel('API_KEY=sk-secret-123'), 'hook');
+  assert.equal(hookLabel(''), 'hook');
+});
+
+test('R4 S2 hooks dedupe per plugin root and files dedupe per kind', async () => {
+  const root = await makeFixture({
+    'config/settings.json': { enabledPlugins: { p1: true, p2: true } },
+    'config/plugins/installed_plugins.json': { version: 2, plugins: { p1: [{ installPath: 'plugins/p1' }], p2: [{ installPath: 'plugins/p2' }] } },
+    'config/plugins/p1/hooks/hooks.json': hooksSettings('echo "$CLAUDE_PLUGIN_ROOT"'),
+    'config/plugins/p2/hooks/hooks.json': hooksSettings('echo "$CLAUDE_PLUGIN_ROOT"'),
+    'config/agents/shared.md': '---\nname: shared\ndescription: an agent also imported\n---\n',
+    'config/CLAUDE.md': 'See @agents/shared.md\n',
+  });
+  const run = await runCcStartup(root);
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(run.report.items.filter((item) => item.kind === 'hook' && item.ran === true).length, 2);
+  assert.ok(run.report.items.some((item) => item.kind === 'agent' && item.name === 'shared' && item.tokens > 0));
+  assert.ok(run.report.items.some((item) => item.kind === 'memory' && item.name === '@agents/shared.md' && item.tokens > 0));
+});
+
+test('R4 S3 a server-initiated request does not break the handshake', async () => {
+  const root = await makeFixture({ 'project/server.js': TOOLS_FAIL_SERVER('error').replace("send({ id: m.id, error: { code: -1, message: 'boom' } })", "send({ id: m.id, result: { tools: [{ name: 'x', inputSchema: {} }] } })") });
+  await fs.writeFile(path.join(root, 'config', '.claude.json'), JSON.stringify({
+    mcpServers: { pinger: { command: process.execPath, args: [path.join(root, 'project', 'server.js')] } },
+  }));
+  const run = await runCcStartup(root);
+  const server = run.report.items.find((item) => item.kind === 'mcp');
+  assert.equal(server.ran, true, server.reason);
+  assert.equal(server.tools, 1, server.note);
+});
