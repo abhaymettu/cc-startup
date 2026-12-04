@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { extractSessionHooks } from './settings.js';
 import { isPlainObject, malformed, readJsonFile } from './util.js';
@@ -22,7 +23,7 @@ export async function loadPlugins({ configDir, enabledPlugins, cwd }) {
 
   for (const name of names) {
     const installPath = findInstallPath(installed.data, name, configDir, cwd);
-    if (!installPath) {
+    if (!installPath || !(await isDirectory(installPath))) {
       sources.push({
         kind: 'plugin',
         source: `plugin:${name}`,
@@ -120,4 +121,12 @@ function findInstallPath(data, name, configDir, cwd) {
     return null;
   }
   return path.isAbsolute(first.installPath) ? first.installPath : path.resolve(configDir, first.installPath);
+}
+
+async function isDirectory(dir) {
+  try {
+    return (await fs.stat(dir)).isDirectory();
+  } catch {
+    return false;
+  }
 }

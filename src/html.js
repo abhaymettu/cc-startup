@@ -120,6 +120,10 @@ h3 { margin: 22px 0 10px; font-size: 12px; color: var(--muted); text-transform: 
 .row.ghost .bar { background: transparent !important; border: 1.5px dashed var(--muted); }
 .row.ghost .kind { color: var(--fg); font-weight: 700; }
 .note { color: var(--muted); font-size: 13px; }
+.row.sub { min-height: 0; margin-top: -2px; }
+.items { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.items s.ghost { text-decoration: line-through; }
+.seg.ghost { background: transparent; border: 1.5px dashed var(--muted); box-sizing: border-box; border-radius: 3px; }
 .seg { position: absolute; top: 0; bottom: 0; border-right: 1px solid var(--panel); }
 .cuts { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
 .cuts ol { margin: 0; padding-left: 22px; }
@@ -222,8 +226,21 @@ function tokenRows(items, scaleTokens, ghosts) {
       x += w;
       return seg;
     }).join('');
-    const top = kept[0] ? `, top ${escapeHtml(kept[0].name)}` : '';
-    return `<div class="row"><span class="kind">${escapeHtml(kind === 'hook' ? 'hook' : kind)}</span><span class="name">${escapeHtml(label)}</span><span class="track">${segs}</span><span class="value" title="${escapeHtml(`${kept.length} items${top}`)}">${escapeHtml(fmt.format(total))} tok <span class="why">${kept.length} ${kept.length === 1 ? 'item' : 'items'}${cut ? `, ${cut} cut` : ''}</span></span></div>`;
+    const ghostSegs = all.filter((item) => ghosts.has(item.id)).map((item) => {
+      const w = (item.tokens / scaleTokens) * 100;
+      const seg = `<span class="seg ghost" style="left:${x.toFixed(3)}%;width:${w.toFixed(3)}%" title="${escapeHtml(`cut ${item.name} ${item.tokens}`)}"></span>`;
+      x += w;
+      return seg;
+    }).join('');
+    const shown = kept.slice(0, 3).map((item) => `${escapeHtml(item.name)} ${escapeHtml(fmt.format(item.tokens))}`);
+    if (kept.length > 3) shown.push(`+${kept.length - 3} more`);
+    const cuts = all.filter((item) => ghosts.has(item.id))
+      .map((item) => `<s class="ghost">cut: ${escapeHtml(item.name)} ${escapeHtml(fmt.format(item.tokens))}</s>`);
+    const line = shown.length || cuts.length
+      ? `<div class="row sub"><span></span><span></span><span class="items">${shown.join(' · ')}${shown.length && cuts.length ? ' · ' : ''}</span><span></span></div>`
+      : '';
+    const sub = line && cuts.length ? line.replace('</span><span></span></div>', `${cuts.join(' · ')}</span><span></span></div>`) : line;
+    return `<div class="row"><span class="kind">${escapeHtml(kind === 'hook' ? 'hook' : kind)}</span><span class="name">${escapeHtml(label)}</span><span class="track">${segs}${ghostSegs}</span><span class="value">${escapeHtml(fmt.format(total))} tok <span class="why">${kept.length} ${kept.length === 1 ? 'item' : 'items'}${cut ? `, ${cut} cut` : ''}</span></span></div>${sub}`;
   });
   return `<div class="rows" role="img" aria-label="Startup context token bars">\n${out.join('\n')}\n</div>`;
 }

@@ -160,6 +160,8 @@ const WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'env', 'exec', 'command',
 // that is not a shell, interpreter or wrapper. The full command stays in `command`.
 export function hookLabel(command) {
   const words = String(command)
+    // Drop redirect targets (`> out.sh`, `2>>log`, `< in.sh`) before picking a word.
+    .replace(/\d*[<>]+&?\s*\S+/gu, ' ')
     .split(/[\s;&|()]+/u)
     .map((word) => word.replace(/^['"]+|['"]+$/gu, ''))
     .filter((word) => word && !word.startsWith('-') && !/[<>=]/u.test(word) && !/^\d+$/u.test(word));

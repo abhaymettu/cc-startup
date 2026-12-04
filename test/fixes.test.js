@@ -459,3 +459,41 @@ test('C96 V1 YAML scalars parse to the exact strings YAML defines', async () => 
   assert.equal(desc('plain#hash stays\n'), 'plain#hash stays');
   assert.equal(desc('first line\n  second line # c\n'), 'first line second line');
 });
+
+test('C86 C87 V2 token rows label their top items and show token-only cuts as ghosts', async () => {
+  const root = await makeFixture({
+    'config/CLAUDE.md': `${'big user memory words '.repeat(400)}\n`,
+    'project/CLAUDE.md': 'small project memory\n',
+    'config/skills/tiny/SKILL.md': '---\nname: tiny\ndescription: a tiny skill\n---\n',
+  });
+  const run = await runCcStartup(root, { args: ['--what-if', '1'] });
+  assert.equal(run.code, 0, run.stderr);
+  const cut = run.report.whatIf.removed.union;
+  const cutItem = run.report.items.find((item) => item.id === cut[0]);
+  assert.equal(cutItem.kind, 'memory');
+  const before = run.html.slice(run.html.indexOf('id="view-before"'), run.html.indexOf('id="view-after"'));
+  const after = run.html.slice(run.html.indexOf('id="view-after"'));
+  // Visible text, not only a title attribute.
+  assert.match(before, new RegExp(`<span class="items">[^<]*${cutItem.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.match(before, /<span class="items">[^<]*tiny/);
+  assert.match(after, new RegExp(`<s class="ghost">cut: ${cutItem.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} [0-9,]+</s>`));
+  assert.match(after, /class="seg ghost"/);
+});
+
+test('C81 V3 a hook name skips redirect targets', async () => {
+  const { hookLabel } = await import('../src/settings.js');
+  assert.equal(hookLabel('echo hi > out.sh'), 'echo');
+  assert.equal(hookLabel('node run.js >> log.sh 2> err.py'), 'run.js');
+  assert.equal(hookLabel('cat < in.sh'), 'cat');
+});
+
+test('C22 V4 a plugin whose installPath does not exist is skipped as not installed', async () => {
+  const root = await makeFixture({
+    'config/settings.json': { enabledPlugins: { gone: true } },
+    'config/plugins/installed_plugins.json': { version: 2, plugins: { gone: [{ installPath: 'plugins/gone' }] } },
+  });
+  const run = await runCcStartup(root);
+  assert.equal(run.code, 0, run.stderr);
+  const source = run.report.sources.find((item) => item.source === 'plugin:gone' && item.kind === 'plugin');
+  assert.equal(source?.skipped, 'not installed');
+});
