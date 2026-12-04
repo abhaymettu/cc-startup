@@ -5,10 +5,17 @@ import { utf8Bytes } from './util.js';
 // tokenizer for the whole run: countTokens builds and frees a fresh one on every call, which made a
 // real setup of a few hundred items take seconds.
 let tokenizer = null;
+let builds = 0;
+
+// Test seam: how many tokenizers this process built.
+export function tokenizerBuilds() {
+  return builds;
+}
 
 export function countTokens(text) {
   if (tokenizer === null) {
     tokenizer = getTokenizer();
+    builds += 1;
     process.once('exit', () => tokenizer.free());
   }
   return tokenizer.encode(text.normalize('NFKC'), 'all').length;

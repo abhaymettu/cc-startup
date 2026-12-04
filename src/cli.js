@@ -89,8 +89,13 @@ export async function runCli(argv, io = process) {
       io.stderr.write(`${error.message}\n`);
       // A report left from an earlier run would read as this run's result.
       if (outDir) {
-        await fs.rm(path.join(outDir, 'cc-startup.json'), { force: true });
-        await fs.rm(path.join(outDir, 'cc-startup.html'), { force: true });
+        for (const name of ['cc-startup.json', 'cc-startup.html']) {
+          try {
+            await fs.rm(path.join(outDir, name), { force: true });
+          } catch (cleanupError) {
+            io.stderr.write(`cc-startup: could not remove stale report ${path.join(outDir, name)}: ${cleanupError.code || cleanupError.message}\n`);
+          }
+        }
       }
       return 2;
     }

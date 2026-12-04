@@ -399,16 +399,20 @@ test('C57 R3 S5 equal time cuts break ties by id ascending', async () => {
   assert.deepEqual(computeCuts(items).time.map((cut) => cut.id), ['hook:user:a', 'hook:user:b', 'hook:user:c']);
 });
 
-test('C42 R3 S3 servers run with the project directory as cwd', async () => {
+test('C42 C35 R3 V6 S3 servers and hooks run with the project directory as cwd', async () => {
   const root = await makeFixture({
     'project/server.js': `require('fs').writeFileSync(require('path').join(__dirname, '..', 'server-cwd.txt'), process.cwd()); setTimeout(() => {}, 5000);\n`,
   });
   await fs.writeFile(path.join(root, 'config', '.claude.json'), JSON.stringify({
     mcpServers: { where: { command: process.execPath, args: [path.join(root, 'project', 'server.js')] } },
   }));
-  const run = await runCcStartup(root, { args: ['--timeout-ms', '800'] });
+  await fs.writeFile(path.join(root, 'config', 'settings.json'), JSON.stringify(hooksSettings(`pwd > "${path.join(root, 'hook-cwd.txt')}"`)));
+  // Launch from a directory other than the project, so only the spawn cwd can make this pass.
+  const run = await runCcStartup(root, { args: ['--timeout-ms', '800'], processCwd: root });
   assert.equal(run.code, 0, run.stderr);
-  assert.equal(await fs.realpath(await fs.readFile(path.join(root, 'server-cwd.txt'), 'utf8')), await fs.realpath(path.join(root, 'project')));
+  const project = await fs.realpath(path.join(root, 'project'));
+  assert.equal(await fs.realpath(await fs.readFile(path.join(root, 'server-cwd.txt'), 'utf8')), project);
+  assert.equal(await fs.realpath((await fs.readFile(path.join(root, 'hook-cwd.txt'), 'utf8')).trim()), project);
 });
 
 test('C81 C101 R4 S7 a hook name never falls back to raw command text', async () => {
@@ -508,4 +512,34 @@ test('C66 V5 all remote servers share one timeline row naming them', async () =>
   const before = run.html.slice(run.html.indexOf('id="view-before"'));
   assert.equal((before.match(/<span class="name">2 remote<\/span>/g) || []).length, 1);
   assert.match(before, /not measured: alpha, beta/);
+});
+
+test('C94 V7 the tokenizer is built once however many items are counted', async () => {
+  const tokens = await import('../src/tokens.js');
+  for (let i = 0; i < 50; i += 1) tokens.countTokens(`sample ${i}`);
+  assert.equal(tokens.tokenizerBuilds(), 1);
+});
+
+test('C96 C106 V8 multi-line quoted scalars fold as YAML does', async () => {
+  const { parseFrontmatter } = await import('../src/listings.js');
+  const desc = (yaml) => parseFrontmatter(`---\nname: x\ndescription: ${yaml}---\n`).description;
+  assert.equal(desc('"escaped\\\n  cont"\n'), 'escapedcont');
+  assert.equal(desc('"one\n  two\n\n  three"\n'), 'one two\nthree');
+  assert.equal(desc("'one\n  two\n\n  three'\n"), 'one two\nthree');
+});
+
+test('C60 V9 a failed cleanup never turns malformed input into exit 1', async (t) => {
+  if (process.getuid && process.getuid() === 0) return t.skip('root ignores directory modes');
+  const root = await makeFixture({ 'config/settings.json': '{not json' });
+  const out = path.join(root, 'out');
+  await fs.mkdir(out);
+  await fs.writeFile(path.join(out, 'cc-startup.json'), '{}');
+  await fs.chmod(out, 0o500);
+  try {
+    const run = await runCcStartup(root, { args: ['--out', out] });
+    assert.equal(run.code, 2, run.stderr);
+    assert.match(run.stderr, /stale report/);
+  } finally {
+    await fs.chmod(out, 0o700);
+  }
 });
