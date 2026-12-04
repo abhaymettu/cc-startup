@@ -1,0 +1,23 @@
+{
+  "name": "cc-startup",
+  "version": "0.1.0",
+  "description": "Read-only profiler for Claude Code session startup cost",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "cc-startup": "bin/cc-startup.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "bin",
+    "src"
+  ],
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/tokenizer": "0.0.4"
+  }
+}

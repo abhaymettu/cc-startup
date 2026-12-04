@@ -1,0 +1,117 @@
+import path from 'node:path';
+import { readdirIfPresent, readTextFile } from './util.js';
+
+export async function discoverListings({ configDir, cwd, plugins }) {
+  const items = [];
+  const skillRoots = [
+    { dir: path.join(configDir, 'skills'), source: 'user' },
+    { dir: path.join(cwd, '.claude', 'skills'), source: 'project' },
+    ...plugins.map((plugin) => ({ dir: plugin.skillsDir, source: `plugin:${plugin.name}` })),
+  ];
+  const agentRoots = [
+    { dir: path.join(configDir, 'agents'), source: 'user' },
+    { dir: path.join(cwd, '.claude', 'agents'), source: 'project' },
+    ...plugins.map((plugin) => ({ dir: plugin.agentsDir, source: `plugin:${plugin.name}` })),
+  ];
+
+  for (const root of skillRoots) items.push(...await discoverSkills(root.dir, root.source));
+  for (const root of agentRoots) items.push(...await discoverAgents(root.dir, root.source));
+  return { items };
+}
+
+async function discoverSkills(root, source) {
+  const entries = await readdirIfPresent(root);
+  if (!entries) return [];
+  const items = [];
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+    const file = path.join(root, entry.name, 'SKILL.md');
+    const text = await readTextFile(file);
+    if (text === null) continue;
+    items.push(listingItem({
+      kind: 'skill',
+      source,
+      fallbackName: entry.name,
+      file,
+      text,
+    }));
+  }
+  return items;
+}
+
+async function discoverAgents(root, source) {
+  const entries = await readdirIfPresent(root);
+  if (!entries) return [];
+  const items = [];
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+    const file = path.join(root, entry.name);
+    const text = await readTextFile(file);
+    if (text === null) continue;
+    items.push(listingItem({
+      kind: 'agent',
+      source,
+      fallbackName: entry.name.replace(/\.md$/u, ''),
+      file,
+      text,
+    }));
+  }
+  return items;
+}
+
+function listingItem({ kind, source, fallbackName, file, text }) {
+  const frontmatter = parseFrontmatter(text);
+  const name = frontmatter.name || fallbackName;
+  const hasDescription = typeof frontmatter.description === 'string' && frontmatter.description.length > 0;
+  const contextText = hasDescription ? `${name}: ${frontmatter.description}` : '';
+  return {
+    kind,
+    source,
+    name,
+    path: file,
+    note: hasDescription ? undefined : 'no description',
+    bytes: 0,
+    tokens: 0,
+    _content: contextText,
+  };
+}
+
+export function parseFrontmatter(text) {
+  const normalized = text.replace(/\r\n/g, '\n');
+  if (!normalized.startsWith('---\n')) return {};
+  const endMatch = normalized.slice(4).match(/^---\s*$|^\.{3}\s*$/mu);
+  if (!endMatch || endMatch.index === undefined) return {};
+  const body = normalized.slice(4, 4 + endMatch.index);
+  const lines = body.split('\n');
+  const result = {};
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    const match = line.match(/^([A-Za-z_][A-Za-z0-9_-]*):(?:\s*(.*))?$/u);
+    if (!match) continue;
+    const [, key, rawValue = ''] = match;
+    if (key !== 'name' && key !== 'description') continue;
+    if (rawValue === '|' || rawValue === '>') {
+      const collected = [];
+      while (index + 1 < lines.length && /^\s+/u.test(lines[index + 1])) {
+        index += 1;
+        collected.push(lines[index].trim());
+      }
+      result[key] = rawValue === '|' ? collected.join('\n') : collected.join(' ');
+    } else {
+      result[key] = unquote(rawValue.trim());
+    }
+  }
+  return result;
+}
+
+function unquote(value) {
+  if (value.length >= 2) {
+    const first = value[0];
+    const last = value[value.length - 1];
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+      return value.slice(1, -1);
+    }
+  }
+  return value;
+}
