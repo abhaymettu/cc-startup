@@ -9,7 +9,7 @@ npx github:abhaymettu/cc-startup
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/before-dark.png">
-  <img alt="Flame chart of a real setup: seven SessionStart hooks of 93 to 215 ms run together, four stdio MCP servers take 230 to 800 ms, the session start critical path is 918 ms. Context before the first prompt is 23,191 tokens: skill listing 7,781, MCP schemas 9,968, CLAUDE.md 4,255, hook output 655, agent listing 532." src="docs/before-light.png" width="100%">
+  <img alt="Flame chart of a real setup: seven SessionStart hooks of 20 to 193 ms run together, four stdio MCP servers take 148 to 779 ms, the session start critical path is 809 ms. Context before the first prompt is 23,191 tokens: skill listing 7,781, MCP schemas 9,968, CLAUDE.md 4,255, hook output 655, agent listing 532." src="docs/before-light.png" width="100%">
 </picture>
 
 ## What it measures
@@ -28,24 +28,24 @@ Sources match what Claude Code loads: managed, user, project and local settings;
 ## The cut list
 
 ```
-cc-startup: wall 917.6 ms, 23191 approximate tokens
+cc-startup: wall 809.2 ms, 23191 approximate tokens
 Time cuts (ms):
-1. 799.6  mcp  arxiv  user
-2. 620.8  mcp  playwright  user
-3. 366.1  mcp  vault-memory  user
+1. 779.3  mcp  arxiv  user
+2. 628.2  mcp  playwright  user
+3. 275.2  mcp  vault-memory  user
 Token cuts (approximate tokens):
 1. 4092  mcp  playwright  user
 2. 3839  mcp  arxiv  user
 3. 3409  memory  user CLAUDE.md  user
 Plugin cuts (approximate tokens, longest hook or server ms):
-1. 3944  pstack@pstack-claude  72 items  93.3 ms
+1. 3944  pstack@pstack-claude  72 items  59.3 ms
 ```
 
 `--what-if 3` draws the same chart with the top 3 time cuts and top 3 token cuts taken out. Nothing is changed; the totals are recomputed from what remains.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/after-dark.png">
-  <img alt="The same setup after the top 3 cuts, simulated: wall time 918 ms to 318 ms, context 23,191 to 11,679 tokens. The three cut MCP servers stay on the chart as dashed rows." src="docs/after-light.png" width="100%">
+  <img alt="The same setup after the top 3 cuts, simulated: wall time 809 ms to 254 ms, context 23,191 to 11,679 tokens. The three cut MCP servers stay on the chart as dashed rows." src="docs/after-light.png" width="100%">
 </picture>
 
 ## Options
@@ -66,7 +66,7 @@ It never writes to settings, CLAUDE.md, skills, plugins or MCP config. It writes
 
 It does run your SessionStart hooks and stdio MCP servers, exactly as a session start would, so their side effects happen once more. `--no-run` skips them and still counts every static token.
 
-Malformed input stops it: invalid JSON in any settings or MCP file, a hook with no command, a bad matcher regex, or an unset `${VAR}` in a server config exits 2 with the file named. It never reports a broken config as zero. A hook or server that fails at runtime stays on the chart, hatched, with the reason in text.
+Malformed input stops it: invalid JSON in any settings or MCP file, a hook with no command, a bad matcher regex, or an unset `${VAR}` in a server config exits 2 with the file named. It never reports a broken config as zero. A hook or server that fails at runtime stays on the chart, hatched, with the reason in text, and is listed under `Failed` on stdout.
 
 ## Numbers to read with care
 
