@@ -251,3 +251,53 @@ test('F20 S7 the shareable HTML carries hook names, never full commands', async 
   assert.ok(!run.html.includes('s3cret-value'));
   assert.match(run.html, /approximate/u);
 });
+
+test('D3 S6 a SessionStart matcher that is null or not a string fails closed', async () => {
+  for (const matcher of [null, 7, ['startup']]) {
+    const root = await makeFixture({
+      'config/settings.json': { hooks: { SessionStart: [{ matcher, hooks: [{ type: 'command', command: 'echo x' }] }] } },
+    });
+    const run = await runCcStartup(root);
+    assert.equal(run.code, 2, JSON.stringify(matcher));
+    assert.match(run.stderr, /settings\.json/u);
+    assert.equal(run.report, null);
+  }
+});
+
+test('D4 S3 a reply without the jsonrpc 2.0 envelope is non-JSON-RPC output', async () => {
+  const root = await makeFixture({
+    'project/server.js': `
+let b = '';
+process.stdin.on('data', (c) => { b += c; let i;
+  while ((i = b.indexOf('\\n')) >= 0) { const m = JSON.parse(b.slice(0, i)); b = b.slice(i + 1);
+    if (m.id !== undefined) process.stdout.write(JSON.stringify({ id: m.id, result: { capabilities: { tools: {} }, tools: [] } }) + '\\n'); } });
+`,
+  });
+  await fs.writeFile(path.join(root, 'config', '.claude.json'), JSON.stringify({
+    mcpServers: { bare: { command: process.execPath, args: [path.join(root, 'project', 'server.js')] } },
+  }));
+  const run = await runCcStartup(root);
+  assert.equal(run.code, 0, run.stderr);
+  const server = run.report.items.find((item) => item.kind === 'mcp');
+  assert.equal(server.ran, false);
+  assert.equal(server.reason, 'non-JSON-RPC output');
+});
+
+test('D6 S2 all four settings files are read and a hook only in local settings runs', async () => {
+  const sentinel = (name) => `echo ${name} >> "$CLAUDE_PROJECT_DIR/../ran.txt"`;
+  const root = await makeFixture({
+    'managed/managed-settings.json': hooksSettings(sentinel('managed')),
+    'config/settings.json': hooksSettings(sentinel('user')),
+    'project/.claude/settings.json': hooksSettings(sentinel('project')),
+    'project/.claude/settings.local.json': hooksSettings(sentinel('local')),
+  });
+  const run = await runCcStartup(root);
+  assert.equal(run.code, 0, run.stderr);
+  const settingsSources = run.report.sources.filter((source) => source.kind === 'settings');
+  assert.deepEqual(settingsSources.map((source) => [source.source, source.present]),
+    [['managed', true], ['user', true], ['project', true], ['local', true]]);
+  const ran = (await fs.readFile(path.join(root, 'ran.txt'), 'utf8')).trim().split('\n').sort();
+  assert.deepEqual(ran, ['local', 'managed', 'project', 'user']);
+  assert.deepEqual(run.report.items.filter((item) => item.kind === 'hook').map((item) => item.source),
+    ['managed', 'user', 'project', 'local']);
+});
