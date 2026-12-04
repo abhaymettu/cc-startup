@@ -160,8 +160,8 @@ function timelineSvg(items, suffix) {
       const secondWidth = Math.max(1, end - init);
       parts.push(`<rect x="${start}" y="${y + 7}" width="${firstWidth}" height="18" fill="${fill}" opacity="0.62" rx="2"/>`);
       parts.push(`<rect x="${init}" y="${y + 7}" width="${secondWidth}" height="18" fill="${fill}" rx="2"/>`);
-      parts.push(`<text class="bar-label" x="${start + 4}" y="${centerY + 4}">init ${escapeHtml(roundMs(item.initMs - item.startMs))} ms</text>`);
-      parts.push(`<text class="bar-label" x="${init + 4}" y="${centerY + 4}">${escapeHtml(item.name)} ${escapeHtml(duration)}${escapeHtml(reason)}</text>`);
+      parts.push(`<text class="bar-label" x="${start + 4}" y="${centerY + 4}">${escapeHtml(item.name)} init ${escapeHtml(roundMs(item.initMs - item.startMs))} ms</text>`);
+      parts.push(`<text class="bar-label" x="${init + 4}" y="${centerY + 4}">${escapeHtml(item.name)} tools ${escapeHtml(roundMs(item.endMs - item.initMs))} ms, total ${escapeHtml(duration)}${escapeHtml(reason)}</text>`);
     } else {
       const barWidth = Math.max(2, end - start);
       parts.push(`<rect x="${start}" y="${y + 7}" width="${barWidth}" height="18" fill="${fill}" rx="2"/>`);
