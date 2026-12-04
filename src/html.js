@@ -1,6 +1,8 @@
+import os from 'node:os';
 import { whatIfItems } from './report.js';
 import { roundMs } from './util.js';
 
+// Okabe-Ito. Every bar also carries its kind and value as text, so colour is never the only cue.
 const COLORS = {
   hook: '#E69F00',
   mcp: '#56B4E9',
@@ -11,18 +13,44 @@ const COLORS = {
 };
 
 const TOKEN_KINDS = [
-  { kind: 'memory', label: 'memory', color: COLORS.memory },
-  { kind: 'skill', label: 'skill', color: COLORS.skill },
-  { kind: 'agent', label: 'agent', color: COLORS.agent },
+  { kind: 'skill', label: 'skill listing', color: COLORS.skill },
+  { kind: 'memory', label: 'CLAUDE.md', color: COLORS.memory },
   { kind: 'mcp', label: 'mcp schema', color: COLORS.mcp },
   { kind: 'hook', label: 'hook output', color: COLORS.hookOutput },
+  { kind: 'agent', label: 'agent listing', color: COLORS.agent },
 ];
 
+const fmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+
 export function renderHtml(report) {
-  const before = renderChart(report.items, report.totals, 'Before', 'before');
-  const body = report.whatIf
-    ? `<div class="compare">${before}${renderChart(whatIfItems(report.items, report), report.whatIf.totals, `After top ${report.whatIf.n} cuts`, 'after')}</div>`
-    : before;
+  const after = report.whatIf ? whatIfItems(report.items, report) : null;
+  const removed = new Set(report.whatIf ? report.whatIf.removed.union : []);
+  const scaleMs = timeScale(report.items);
+  const scaleTokens = tokenScale(report.items);
+  const sections = [
+    renderView({
+      id: 'before',
+      title: report.whatIf ? 'Before' : 'Session start',
+      items: report.items,
+      totals: report.totals,
+      scaleMs,
+      scaleTokens,
+      ghosts: new Set(),
+    }),
+  ];
+  if (after) {
+    sections.push(renderView({
+      id: 'after',
+      title: `After top ${report.whatIf.n} cuts`,
+      subtitle: 'simulated, nothing was changed',
+      items: report.items,
+      totals: report.whatIf.totals,
+      scaleMs,
+      scaleTokens,
+      ghosts: removed,
+      before: report.totals,
+    }));
+  }
 
   return `<!doctype html>
 <html lang="en">
@@ -34,198 +62,201 @@ export function renderHtml(report) {
 :root {
   color-scheme: light dark;
   --bg: #ffffff;
-  --fg: #17202a;
-  --muted: #5f6b7a;
-  --line: #d7dde5;
-  --panel: #f6f8fa;
+  --fg: #111418;
+  --muted: #5b6573;
+  --line: #e2e6eb;
+  --track: #f1f3f6;
+  --panel: #f8f9fb;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #12161c;
-    --fg: #edf1f5;
-    --muted: #a8b2bf;
-    --line: #38414d;
-    --panel: #1b222b;
+  :root:not([data-theme="light"]) {
+    --bg: #0e1116;
+    --fg: #eef1f5;
+    --muted: #9aa5b3;
+    --line: #2a313b;
+    --track: #1a2028;
+    --panel: #141920;
   }
+}
+:root[data-theme="dark"] {
+  --bg: #0e1116;
+  --fg: #eef1f5;
+  --muted: #9aa5b3;
+  --line: #2a313b;
+  --track: #1a2028;
+  --panel: #141920;
 }
 * { box-sizing: border-box; }
 body {
   margin: 0;
-  padding: 24px;
   background: var(--bg);
   color: var(--fg);
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font: 14px/1.4 ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
 }
-h1 { margin: 0 0 6px; font-size: 24px; }
-h2 { margin: 0 0 8px; font-size: 18px; }
-h3 { margin: 18px 0 8px; font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-p { margin: 0; }
-.meta, footer { color: var(--muted); font-size: 13px; }
-.chart {
-  min-width: 0;
-  margin-top: 20px;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--panel);
+main { max-width: 1120px; margin: 0 auto; padding: 28px 16px 40px; }
+h1 { margin: 0; font-size: 22px; letter-spacing: -0.01em; }
+h2 { margin: 0; font-size: 18px; }
+h3 { margin: 22px 0 10px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.meta { color: var(--muted); font-size: 13px; }
+.view { margin-top: 22px; padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.view-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 14px; }
+.tile { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.tile b { display: block; font-size: 24px; letter-spacing: -0.02em; }
+.tile span { color: var(--muted); font-size: 12px; }
+.tile s { color: var(--muted); font-weight: 400; font-size: 14px; margin-right: 6px; }
+.rows { display: grid; gap: 4px; }
+.row { display: grid; grid-template-columns: 60px minmax(90px, 190px) 1fr 150px; gap: 10px; align-items: center; min-height: 24px; }
+.kind { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.track { position: relative; height: 16px; border-radius: 4px; background: var(--track); overflow: hidden; }
+.bar { position: absolute; top: 0; bottom: 0; border-radius: 3px; }
+.bar.init { opacity: 0.55; }
+.bar.hatch { background-image: repeating-linear-gradient(135deg, currentColor 0 3px, transparent 3px 7px) !important; background-color: transparent !important; }
+.value { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.value .why { color: var(--muted); }
+.row.ghost .name, .row.ghost .value { color: var(--muted); text-decoration: line-through; }
+.row.ghost .bar { background: transparent !important; border: 1.5px dashed var(--muted); }
+.row.ghost .kind { color: var(--fg); font-weight: 700; }
+.note { color: var(--muted); font-size: 13px; }
+.seg { position: absolute; top: 0; bottom: 0; border-right: 1px solid var(--panel); }
+.cuts { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+.cuts ol { margin: 0; padding-left: 22px; }
+.cuts li { margin: 2px 0; }
+.cuts li span { color: var(--muted); }
+footer { margin-top: 18px; color: var(--muted); font-size: 12px; }
+body.solo .view:not(.shown), body.solo .cutlist { display: none; }
+@media (max-width: 640px) {
+  .row { grid-template-columns: 36px 96px 1fr 84px; gap: 6px; }
+  .view { padding: 14px; }
 }
-.compare {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
-  gap: 16px;
-  align-items: start;
-}
-svg { display: block; width: 100%; height: auto; overflow: visible; }
-.axis { stroke: var(--line); stroke-width: 1; }
-.axis-label, .row-label, .bar-label, .empty-label { fill: var(--fg); font-size: 11px; }
-.bar-label { font-weight: 600; }
-.token-label { fill: #111111; font-size: 10px; font-weight: 600; }
-.muted { fill: var(--muted); }
-footer { margin-top: 18px; }
 </style>
 </head>
 <body>
+<main>
 <h1>cc-startup</h1>
-<p class="meta">${escapeHtml(report.cwd)}</p>
-${body}
-<footer>Token counts are approximate. Tokenizer: ${escapeHtml(report.tokenizer)}.</footer>
+<p class="meta">${escapeHtml(displayPath(report.cwd))}</p>
+${sections.join('\n')}
+${renderCutList(report)}
+<footer>Wall time is the parallel critical path: Claude Code starts SessionStart hooks and MCP servers together. Token counts are approximate. Tokenizer: ${escapeHtml(report.tokenizer)}. Remote MCP servers are listed, not measured.</footer>
+</main>
+<script>
+(function () {
+  var parts = location.hash.slice(1).split(',');
+  if (parts.indexOf('dark') >= 0) document.documentElement.setAttribute('data-theme', 'dark');
+  if (parts.indexOf('light') >= 0) document.documentElement.setAttribute('data-theme', 'light');
+  var view = document.getElementById('view-' + parts[0]);
+  if (view) { document.body.classList.add('solo'); view.classList.add('shown'); }
+})();
+</script>
 </body>
 </html>
 `;
 }
 
-function renderChart(items, totals, title, suffix) {
-  const wall = typeof totals.wallMs === 'number' ? `${totals.wallMs} ms` : 'not run';
-  return `<section class="chart">
-<h2>${escapeHtml(title)}</h2>
-<p class="meta">wall ${escapeHtml(wall)}, ${escapeHtml(totals.tokens)} approximate tokens</p>
+function renderView({ id, title, subtitle, items, totals, scaleMs, scaleTokens, ghosts, before }) {
+  const ran = (kind) => items.filter((item) => item.kind === kind && item.ran === true && !ghosts.has(item.id)).length;
+  const remote = items.filter((item) => item.kind === 'mcp' && item.skipped === 'not measured: remote').length;
+  const wall = typeof totals.wallMs === 'number' ? `${fmt.format(totals.wallMs)} ms` : 'not run';
+  const was = (value, unit) => (before && typeof value === 'number' ? `<s>${escapeHtml(fmt.format(value))}${unit}</s>` : '');
+  return `<section class="view" id="view-${id}">
+<div class="view-head"><h2>${escapeHtml(title)}</h2>${subtitle ? `<span class="meta">${escapeHtml(subtitle)}</span>` : ''}</div>
+<div class="tiles">
+<div class="tile"><b>${before ? was(before.wallMs, ' ms') : ''}${escapeHtml(wall)}</b><span>hooks and MCP servers before the first prompt</span></div>
+<div class="tile"><b>${before ? was(before.tokens, '') : ''}${escapeHtml(fmt.format(totals.tokens))}</b><span>context tokens before the first prompt</span></div>
+<div class="tile"><b>${ran('hook')} / ${ran('mcp')}</b><span>hooks ran / stdio servers started${remote ? `, ${remote} remote` : ''}</span></div>
+</div>
 <h3>Wall time</h3>
-${timelineSvg(items, suffix)}
+${timelineRows(items, scaleMs, ghosts)}
 <h3>Context tokens</h3>
-${tokenBarsSvg(items, suffix)}
+${tokenRows(items, scaleTokens, ghosts)}
 </section>`;
 }
 
-function timelineSvg(items, suffix) {
+function timelineRows(items, scaleMs, ghosts) {
   const rows = items
-    .filter((item) => item.kind === 'hook' || item.kind === 'mcp')
-    .sort((a, b) => startOrder(a) - startOrder(b) || String(a.id).localeCompare(String(b.id)));
-  const rowHeight = 34;
-  const top = 32;
-  const left = 230;
-  const chartWidth = 690;
-  const width = 960;
-  const height = top + Math.max(1, rows.length) * rowHeight + 18;
-  const maxEnd = Math.max(1, ...rows.flatMap((item) => [
-    typeof item.startMs === 'number' ? item.startMs : 0,
-    typeof item.endMs === 'number' ? item.endMs : 0,
-  ]));
-  const xFor = (ms) => left + (ms / maxEnd) * chartWidth;
-  const parts = [
-    `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Startup wall time flame chart">`,
-    hatchDefs(suffix),
-    `<line class="axis" x1="${left}" y1="${top - 8}" x2="${left + chartWidth}" y2="${top - 8}"/>`,
-    `<text class="axis-label" x="${left}" y="14">0 ms</text>`,
-    `<text class="axis-label" x="${left + chartWidth}" y="14" text-anchor="end">${escapeHtml(roundMs(maxEnd))} ms</text>`,
-  ];
-
-  if (rows.length === 0) {
-    parts.push(`<text class="empty-label muted" x="${left}" y="${top + 18}">no hooks or servers</text>`);
-  }
-
-  rows.forEach((item, index) => {
-    const y = top + index * rowHeight;
-    const centerY = y + 17;
-    parts.push(`<text class="row-label" x="0" y="${centerY + 4}">${escapeHtml(item.kind)}  ${escapeHtml(item.name)}</text>`);
-    parts.push(`<line class="axis" x1="0" y1="${y + rowHeight}" x2="${width}" y2="${y + rowHeight}" opacity="0.35"/>`);
-
+    .filter((item) => (item.kind === 'hook' || item.kind === 'mcp') && item.skipped !== 'duplicate')
+    .sort((a, b) => startOrder(a) - startOrder(b) || duration(b) - duration(a) || String(a.id).localeCompare(String(b.id)));
+  if (rows.length === 0) return '<p class="note">no hooks or servers</p>';
+  const pct = (ms) => `${Math.max(0, Math.min(100, (ms / scaleMs) * 100)).toFixed(2)}%`;
+  const out = rows.map((item) => {
+    const ghost = ghosts.has(item.id);
+    const head = `<div class="row${ghost ? ' ghost' : ''}" title="${escapeHtml(item.command || item.name)}"><span class="kind">${ghost ? `cut ${escapeHtml(item.kind)}` : escapeHtml(item.kind)}</span><span class="name">${escapeHtml(item.name)}</span>`;
     if (typeof item.startMs !== 'number' || typeof item.endMs !== 'number') {
       const note = item.startMs === 'not run' ? 'not run' : (item.skipped || 'not measured');
-      parts.push(`<text class="empty-label muted" x="${left + 4}" y="${centerY + 4}">${escapeHtml(note)}</text>`);
-      return;
+      return `${head}<span class="note">${escapeHtml(note)}</span><span></span></div>`;
     }
-
-    const start = xFor(item.startMs);
-    const end = xFor(item.endMs);
-    const widthMs = Math.max(0, item.endMs - item.startMs);
-    const duration = `${roundMs(widthMs)} ms`;
-    const failed = item.ran === false;
     const color = item.kind === 'hook' ? COLORS.hook : COLORS.mcp;
-    const fill = failed ? `url(#hatch-${item.kind}-${suffix})` : color;
-    const reason = failed && item.reason ? `, ${item.reason}` : '';
-
+    const failed = item.ran === false;
+    const ms = `${fmt.format(roundMs(item.endMs - item.startMs))} ms`;
+    const why = failed && item.reason ? ` <span class="why">${escapeHtml(item.reason)}</span>` : '';
+    const style = (from, to) => `left:${pct(from)};width:max(2px, calc(${pct(to)} - ${pct(from)}));background:${color};color:${color}`;
+    let bars;
     if (item.kind === 'mcp' && typeof item.initMs === 'number' && item.initMs >= item.startMs && item.initMs <= item.endMs) {
-      const init = xFor(item.initMs);
-      const firstWidth = Math.max(1, init - start);
-      const secondWidth = Math.max(1, end - init);
-      parts.push(`<rect x="${start}" y="${y + 7}" width="${firstWidth}" height="18" fill="${fill}" opacity="0.62" rx="2"/>`);
-      parts.push(`<rect x="${init}" y="${y + 7}" width="${secondWidth}" height="18" fill="${fill}" rx="2"/>`);
-      parts.push(`<text class="bar-label" x="${start + 4}" y="${centerY + 4}">${escapeHtml(item.name)} init ${escapeHtml(roundMs(item.initMs - item.startMs))} ms</text>`);
-      parts.push(`<text class="bar-label" x="${init + 4}" y="${centerY + 4}">${escapeHtml(item.name)} tools ${escapeHtml(roundMs(item.endMs - item.initMs))} ms, total ${escapeHtml(duration)}${escapeHtml(reason)}</text>`);
+      bars = `<span class="bar init${failed ? ' hatch' : ''}" style="${style(item.startMs, item.initMs)}"></span><span class="bar${failed ? ' hatch' : ''}" style="${style(item.initMs, item.endMs)}"></span>`;
     } else {
-      const barWidth = Math.max(2, end - start);
-      parts.push(`<rect x="${start}" y="${y + 7}" width="${barWidth}" height="18" fill="${fill}" rx="2"/>`);
-      parts.push(`<text class="bar-label" x="${start + 4}" y="${centerY + 4}">${escapeHtml(item.name)} ${escapeHtml(duration)}${escapeHtml(reason)}</text>`);
+      bars = `<span class="bar${failed ? ' hatch' : ''}" style="${style(item.startMs, item.endMs)}"></span>`;
     }
+    return `${head}<span class="track">${bars}</span><span class="value">${escapeHtml(ms)}${why}</span></div>`;
   });
-
-  parts.push('</svg>');
-  return parts.join('\n');
+  return `<div class="rows" role="img" aria-label="Startup wall time flame chart">\n${out.join('\n')}\n</div>`;
 }
 
-function hatchDefs(suffix) {
-  return `<defs>
-<pattern id="hatch-hook-${suffix}" patternUnits="userSpaceOnUse" width="7" height="7">
-<rect width="7" height="7" fill="${COLORS.hook}" opacity="0.25"/>
-<path d="M0 7 L7 0" stroke="${COLORS.hook}" stroke-width="2"/>
-</pattern>
-<pattern id="hatch-mcp-${suffix}" patternUnits="userSpaceOnUse" width="7" height="7">
-<rect width="7" height="7" fill="${COLORS.mcp}" opacity="0.25"/>
-<path d="M0 7 L7 0" stroke="${COLORS.mcp}" stroke-width="2"/>
-</pattern>
-</defs>`;
+function tokenRows(items, scaleTokens, ghosts) {
+  const out = TOKEN_KINDS.map(({ kind, label, color }) => {
+    const all = items.filter((item) => item.kind === kind && numeric(item.tokens) > 0)
+      .sort((a, b) => b.tokens - a.tokens || String(a.id).localeCompare(String(b.id)));
+    const kept = all.filter((item) => !ghosts.has(item.id));
+    const total = kept.reduce((sum, item) => sum + item.tokens, 0);
+    const cut = all.length - kept.length;
+    let x = 0;
+    const segs = kept.map((item) => {
+      const w = (item.tokens / scaleTokens) * 100;
+      const seg = `<span class="seg" style="left:${x.toFixed(3)}%;width:${w.toFixed(3)}%;background:${color}" title="${escapeHtml(`${item.name} ${item.tokens}`)}"></span>`;
+      x += w;
+      return seg;
+    }).join('');
+    const top = kept[0] ? `, top ${escapeHtml(kept[0].name)}` : '';
+    return `<div class="row"><span class="kind">${escapeHtml(kind === 'hook' ? 'hook' : kind)}</span><span class="name">${escapeHtml(label)}</span><span class="track">${segs}</span><span class="value" title="${escapeHtml(`${kept.length} items${top}`)}">${escapeHtml(fmt.format(total))} tok <span class="why">${kept.length} ${kept.length === 1 ? 'item' : 'items'}${cut ? `, ${cut} cut` : ''}</span></span></div>`;
+  });
+  return `<div class="rows" role="img" aria-label="Startup context token bars">\n${out.join('\n')}\n</div>`;
 }
 
-function tokenBarsSvg(items, suffix) {
-  const rowHeight = 40;
-  const top = 12;
-  const left = 120;
-  const chartWidth = 800;
-  const width = 960;
-  const height = top + TOKEN_KINDS.length * rowHeight + 12;
+function renderCutList(report) {
+  const list = (entries, value, label) => (entries.length === 0
+    ? '<p class="note">none</p>'
+    : `<ol>${entries.slice(0, 10).map((entry) => `<li><b>${escapeHtml(value(entry))}</b> ${escapeHtml(label(entry))}</li>`).join('')}</ol>`);
+  const cuts = report.cuts || { time: [], token: [], plugin: [] };
+  return `<section class="view cutlist">
+<h2>Cut list</h2>
+<div class="cuts">
+<div><h3>Time</h3>${list(cuts.time, (c) => `${fmt.format(c.ms)} ms`, (c) => `${c.kind} ${c.name} (${c.source})`)}</div>
+<div><h3>Tokens</h3>${list(cuts.token, (c) => fmt.format(c.tokens), (c) => `${c.kind} ${c.name} (${c.source})`)}</div>
+<div><h3>Plugins</h3>${list(cuts.plugin || [], (c) => fmt.format(c.tokens), (c) => `${c.source.slice('plugin:'.length)}, ${c.items} items${c.ms ? `, ${fmt.format(c.ms)} ms` : ''}`)}</div>
+</div>
+</section>`;
+}
+
+function timeScale(items) {
+  return Math.max(1, ...items.flatMap((item) => [item.startMs, item.endMs].filter((v) => typeof v === 'number')));
+}
+
+function tokenScale(items) {
   const totals = TOKEN_KINDS.map(({ kind }) => items
     .filter((item) => item.kind === kind)
     .reduce((sum, item) => sum + numeric(item.tokens), 0));
-  const maxTotal = Math.max(1, ...totals);
-  const parts = [`<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Startup context token bars">`];
+  return Math.max(1, ...totals);
+}
 
-  TOKEN_KINDS.forEach((kindInfo, index) => {
-    const y = top + index * rowHeight;
-    const centerY = y + 19;
-    const kindItems = items
-      .filter((item) => item.kind === kindInfo.kind && numeric(item.tokens) > 0)
-      .sort((a, b) => b.tokens - a.tokens || String(a.id).localeCompare(String(b.id)));
-    const total = totals[index];
-    parts.push(`<text class="row-label" x="0" y="${centerY + 4}">${escapeHtml(kindInfo.label)}</text>`);
-    if (kindItems.length === 0) {
-      parts.push(`<rect x="${left}" y="${y + 6}" width="2" height="20" fill="${kindInfo.color}" opacity="0.3"/>`);
-      parts.push(`<text class="empty-label muted" x="${left + 8}" y="${centerY + 4}">0 approximate tokens</text>`);
-      return;
-    }
+function displayPath(value) {
+  const home = process.env.HOME || os.homedir();
+  const text = String(value ?? '');
+  return home && (text === home || text.startsWith(`${home}/`)) ? `~${text.slice(home.length)}` : text;
+}
 
-    let x = left;
-    kindItems.forEach((item, segmentIndex) => {
-      const segmentWidth = Math.max(1.5, (numeric(item.tokens) / maxTotal) * chartWidth);
-      const opacity = segmentIndex % 3 === 0 ? '0.96' : segmentIndex % 3 === 1 ? '0.74' : '0.54';
-      parts.push(`<rect x="${x}" y="${y + 6}" width="${segmentWidth}" height="20" fill="${kindInfo.color}" opacity="${opacity}" stroke="rgba(255,255,255,0.55)" stroke-width="0.5"/>`);
-      parts.push(`<text class="token-label" x="${x + 4}" y="${centerY + 4}">${escapeHtml(item.name)} ${escapeHtml(item.tokens)} tok</text>`);
-      x += segmentWidth;
-    });
-    parts.push(`<text class="row-label" x="${left + (total / maxTotal) * chartWidth + 8}" y="${centerY + 4}">${escapeHtml(total)} tok</text>`);
-  });
-
-  parts.push('</svg>');
-  return parts.join('\n');
+function duration(item) {
+  return typeof item.startMs === 'number' && typeof item.endMs === 'number' ? item.endMs - item.startMs : 0;
 }
 
 function startOrder(item) {
