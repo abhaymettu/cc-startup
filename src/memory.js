@@ -5,6 +5,7 @@ export async function discoverMemory({ configDir, cwd, managedDir, home }) {
   const items = [];
   const byPath = new Map();
   const contents = new Map();
+  const sourceByPath = new Map();
   const canonical = [
     { file: path.join(managedDir, 'CLAUDE.md'), source: 'managed' },
     { file: path.join(configDir, 'CLAUDE.md'), source: 'user' },
@@ -27,6 +28,7 @@ export async function discoverMemory({ configDir, cwd, managedDir, home }) {
     };
     byPath.set(file, item);
     contents.set(file, text);
+    sourceByPath.set(file, candidate.source);
     items.push(item);
   }
 
@@ -47,7 +49,7 @@ export async function discoverMemory({ configDir, cwd, managedDir, home }) {
         if (importedText === null) {
           item = {
             kind: 'memory',
-            source: sourceForImport(importingFile),
+            source: sourceByPath.get(importingFile) || 'project',
             name: `@${importRef}`,
             path: importedPath,
             importedBy: importingFile,
@@ -61,7 +63,7 @@ export async function discoverMemory({ configDir, cwd, managedDir, home }) {
         }
         item = {
           kind: 'memory',
-          source: sourceForImport(importingFile),
+          source: sourceByPath.get(importingFile) || 'project',
           name: `@${importRef}`,
           path: importedPath,
           importedBy: importingFile,
@@ -71,6 +73,7 @@ export async function discoverMemory({ configDir, cwd, managedDir, home }) {
         };
         byPath.set(importedPath, item);
         contents.set(importedPath, importedText);
+        sourceByPath.set(importedPath, item.source);
         items.push(item);
       } else if (!item.importedBy) {
         item.importedBy = importingFile;
@@ -109,9 +112,6 @@ function memoryName(file, cwd, source) {
   return relative || path.basename(file);
 }
 
-function sourceForImport(importingFile) {
-  return 'project';
-}
 
 export function extractImports(text) {
   const imports = [];

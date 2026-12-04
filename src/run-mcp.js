@@ -169,13 +169,15 @@ function startServer(server, { cwd, timeoutMs, profileStart, version }) {
       server.endMs = offset();
       server.ran = false;
       server.reason = reason;
-      server.stderrTail = stderrTail();
-      server.stderrBytes = stderrChunks.reduce((sum, chunk) => sum + chunk.length, 0);
       finish();
     }
 
     function finish() {
       terminate(child).then(() => {
+        if (server.ran === false) {
+          server.stderrTail = stderrTail();
+          server.stderrBytes = stderrChunks.reduce((sum, chunk) => sum + chunk.length, 0);
+        }
         if (killTimer) clearTimeout(killTimer);
         resolve(server);
       });
