@@ -800,3 +800,25 @@ test('S2 hook names are the script or program a command runs, never the whole co
   ];
   for (const [command, label] of cases) assert.equal(hookLabel(command), label, command);
 });
+
+test('S2 an identical hook command runs once and a file reached twice counts once', async () => {
+  const copy = await copyFixture('malformed/bad-hooks');
+  const sentinel = path.join(copy, 'dup-runs.txt');
+  const command = `echo run >> '${sentinel}'; echo dup context`;
+  await fs.writeFile(path.join(copy, 'config', 'settings.json'), `${JSON.stringify({
+    hooks: { SessionStart: [{ hooks: [{ type: 'command', command }] }, { hooks: [{ type: 'command', command }] }] },
+  }, null, 2)}\n`);
+  await fs.mkdir(path.join(copy, 'project', '.claude'), { recursive: true });
+  await fs.writeFile(path.join(copy, 'config', 'CLAUDE.md'), 'shared memory text\n');
+  await fs.symlink(path.join(copy, 'config', 'CLAUDE.md'), path.join(copy, 'project', 'CLAUDE.md'));
+  const run = await runCcStartup(copy);
+  assert.equal(run.code, 0, run.stderr);
+  const hooks = run.report.items.filter((item) => item.kind === 'hook');
+  assert.equal(hooks.filter((item) => item.ran === true).length, 1);
+  assert.equal(hooks.filter((item) => item.skipped === 'duplicate').length, 1);
+  assert.equal((await fs.readFile(sentinel, 'utf8')).trim().split('\n').length, 1, 'vacuous-truth guard: the hook ran exactly once');
+  const memories = run.report.items.filter((item) => item.kind === 'memory');
+  assert.equal(memories.filter((item) => item.tokens > 0).length, 1);
+  assert.equal(memories.filter((item) => item.skipped === 'duplicate').length, 1);
+  assert.equal(run.report.totals.tokensByKind.memory, countTokens('shared memory text\n'));
+});
