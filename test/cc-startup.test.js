@@ -104,8 +104,9 @@ test('S2 user project MCP scope participates in precedence', async () => {
   assert.equal(run.code, 0, run.stderr);
   const fixtureTools = run.report.items.filter((item) => item.kind === 'mcp' && item.name === 'fixture-tools');
   assert.equal(fixtureTools.length, 2);
-  assert.ok(fixtureTools.some((item) => item.source === 'project' && !item.skipped));
-  assert.ok(fixtureTools.some((item) => item.source === 'user' && item.skipped === 'shadowed'));
+  assert.ok(fixtureTools.some((item) => item.source === 'local' && item.skipped === 'not measured: remote'));
+  assert.ok(fixtureTools.some((item) => item.source === 'project' && item.skipped === 'shadowed'));
+  assert.equal(findItem(run.report, 'mcp', 'project-user-remote').source, 'local');
   assert.equal(findItem(run.report, 'mcp', 'project-user-remote').skipped, 'not measured: remote');
 });
 
