@@ -1,0 +1,230 @@
+import { spawn } from 'node:child_process';
+import { performance } from 'node:perf_hooks';
+import { roundMs } from './util.js';
+
+export function runMcpServers(servers, { cwd, timeoutMs = null, profileStart, version }) {
+  return Promise.all(servers.map((server) => startServer(server, {
+    cwd,
+    timeoutMs,
+    profileStart,
+    version,
+  })));
+}
+
+function startServer(server, { cwd, timeoutMs, profileStart, version }) {
+  const offset = () => roundMs(performance.now() - profileStart);
+  server.startMs = offset();
+
+  let child;
+  try {
+    child = spawn(server.command, server.args || [], {
+      cwd,
+      env: { ...process.env, ...(server.env || {}) },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      detached: true,
+    });
+  } catch {
+    server.endMs = offset();
+    server.ran = false;
+    server.reason = 'spawn error';
+    server.stderrTail = '';
+    return Promise.resolve(server);
+  }
+
+  return new Promise((resolve) => {
+    const pending = new Map();
+    const tools = [];
+    const stderrChunks = [];
+    let nextId = 1;
+    let stdoutBuffer = '';
+    let initializeDone = false;
+    let settled = false;
+    let killTimer = null;
+
+    const limit = timeoutMs ?? 30000;
+    const timeout = setTimeout(() => {
+      fail('timeout');
+    }, Math.max(0, limit));
+    timeout.unref();
+
+    child.stdin.on('error', () => {});
+    child.stdout.on('data', (chunk) => handleStdout(chunk));
+    child.stderr.on('data', (chunk) => stderrChunks.push(chunk));
+    child.on('error', () => fail('spawn error'));
+    child.on('close', () => {
+      if (settled) return;
+      fail(initializeDone ? 'exit before tools/list complete' : 'exit before initialize result');
+    });
+
+    sendInitialize();
+
+    function sendInitialize() {
+      const id = nextId;
+      nextId += 1;
+      pending.set(id, 'initialize');
+      send({
+        jsonrpc: '2.0',
+        id,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-06-18',
+          capabilities: {},
+          clientInfo: { name: 'cc-startup', version },
+        },
+      });
+    }
+
+    function sendToolsList(cursor) {
+      const id = nextId;
+      nextId += 1;
+      pending.set(id, 'tools/list');
+      const params = cursor === undefined ? {} : { cursor };
+      send({ jsonrpc: '2.0', id, method: 'tools/list', params });
+    }
+
+    function send(message) {
+      try {
+        child.stdin.write(`${JSON.stringify(message)}\n`);
+      } catch {
+      }
+    }
+
+    function handleStdout(chunk) {
+      if (settled) return;
+      stdoutBuffer += chunk.toString('utf8');
+      for (;;) {
+        const newline = stdoutBuffer.indexOf('\n');
+        if (newline === -1) return;
+        const line = stdoutBuffer.slice(0, newline).replace(/\r$/u, '');
+        stdoutBuffer = stdoutBuffer.slice(newline + 1);
+        handleLine(line);
+        if (settled) return;
+      }
+    }
+
+    function handleLine(line) {
+      let message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        fail('non-JSON-RPC output');
+        return;
+      }
+      if (!message || typeof message !== 'object' || Array.isArray(message)) {
+        fail('non-JSON-RPC output');
+        return;
+      }
+      if (!Object.hasOwn(message, 'id') || !pending.has(message.id)) return;
+      const method = pending.get(message.id);
+      pending.delete(message.id);
+
+      if (Object.hasOwn(message, 'error')) {
+        const detail = message.error && typeof message.error === 'object' && typeof message.error.message === 'string'
+          ? `: ${message.error.message}`
+          : '';
+        fail(`error response${detail}`);
+        return;
+      }
+      if (!Object.hasOwn(message, 'result')) {
+        fail('non-JSON-RPC output');
+        return;
+      }
+
+      if (method === 'initialize') {
+        initializeDone = true;
+        server.initMs = offset();
+        send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+        sendToolsList();
+        return;
+      }
+
+      const result = message.result;
+      if (!result || typeof result !== 'object' || Array.isArray(result) || !Array.isArray(result.tools)) {
+        fail('invalid tools/list result');
+        return;
+      }
+      tools.push(...result.tools);
+      if (result.nextCursor !== undefined && result.nextCursor !== null) {
+        sendToolsList(result.nextCursor);
+      } else {
+        succeed();
+      }
+    }
+
+    function succeed() {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      server.endMs = offset();
+      server.ran = true;
+      server.tools = tools.length;
+      server._tools = tools;
+      finish();
+    }
+
+    function fail(reason) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      server.endMs = offset();
+      server.ran = false;
+      server.reason = reason;
+      server.stderrTail = stderrTail();
+      server.stderrBytes = stderrChunks.reduce((sum, chunk) => sum + chunk.length, 0);
+      finish();
+    }
+
+    function finish() {
+      terminate(child).then(() => {
+        if (killTimer) clearTimeout(killTimer);
+        resolve(server);
+      });
+    }
+
+    function stderrTail() {
+      const stderr = Buffer.concat(stderrChunks);
+      return stderr.subarray(Math.max(0, stderr.length - 500)).toString('utf8');
+    }
+
+    async function terminate(target) {
+      if (!target || target.exitCode !== null || target.signalCode) return;
+      signalProcessGroup(target, 'SIGTERM');
+      const closed = await waitForClose(target, 2000);
+      if (!closed) {
+        signalProcessGroup(target, 'SIGKILL');
+        await waitForClose(target, 500);
+      }
+    }
+
+    function waitForClose(target, milliseconds) {
+      return new Promise((done) => {
+        if (target.exitCode !== null || target.signalCode) {
+          done(true);
+          return;
+        }
+        const timer = setTimeout(() => {
+          target.off('close', onClose);
+          done(false);
+        }, milliseconds);
+        timer.unref();
+        function onClose() {
+          clearTimeout(timer);
+          done(true);
+        }
+        target.once('close', onClose);
+      });
+    }
+  });
+}
+
+function signalProcessGroup(child, signal) {
+  if (!child || !child.pid) return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    try {
+      child.kill(signal);
+    } catch {
+    }
+  }
+}
