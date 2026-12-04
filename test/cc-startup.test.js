@@ -579,17 +579,32 @@ test('C70 C71 C72 C73 S9 package metadata matches the distribution contract', as
 test('C75 S10 timing order ranks measured durations within stated windows', () => {
   const expected = [
     ['slow hook', 2000],
-    ['fixture-tools', 1000],
-    ['mid hook', 400],
+    ['fixture-tools', 1200],
+    ['mid hook', 600],
     ['fast hook', 100],
   ];
-  const top = basicRun.report.cuts.time.slice(0, 4);
-  assert.deepEqual(top.map((cut) => cut.name), expected.map(([name]) => name));
-  top.forEach((cut, index) => {
-    const sleep = expected[index][1];
-    assert.ok(cut.ms >= sleep, `${cut.name} was faster than its sleep`);
-    assert.ok(cut.ms <= sleep + 400 + TIMING_SLACK_MS, `${cut.name} exceeded the stated timing window: ${cut.ms} (slack ${TIMING_SLACK_MS})`);
-  });
+  const window = 400 + TIMING_SLACK_MS;
+  const byName = new Map(basicRun.report.cuts.time.map((cut) => [cut.name, cut]));
+  for (const [name, sleep] of expected) {
+    const cut = byName.get(name);
+    assert.ok(cut, `${name} missing from the time cuts`);
+    assert.ok(cut.ms >= sleep, `${name} was faster than its sleep`);
+    assert.ok(cut.ms <= sleep + window, `${name} exceeded the stated timing window: ${cut.ms} (slack ${TIMING_SLACK_MS})`);
+  }
+  // Order is asserted for every pair whose windows cannot overlap. Gaps are 500 ms or more, so on
+  // an idle machine (slack under 100 ms) that is all six pairs and the ranking is exact.
+  let pairs = 0;
+  for (let i = 0; i < expected.length; i += 1) {
+    for (let j = i + 1; j < expected.length; j += 1) {
+      if (expected[i][1] - expected[j][1] <= window) continue;
+      pairs += 1;
+      assert.ok(byName.get(expected[i][0]).ms > byName.get(expected[j][0]).ms, `${expected[i][0]} ranked below ${expected[j][0]}`);
+    }
+  }
+  if (TIMING_SLACK_MS < 100) {
+    assert.equal(pairs, 6, 'vacuous-truth guard: every pair is order-checked on an idle machine');
+    assert.deepEqual(basicRun.report.cuts.time.slice(0, 4).map((cut) => cut.name), expected.map(([name]) => name));
+  }
 });
 
 test('C76 S10 vacuous-truth guard cross-checks sentinels and missing command', async () => {

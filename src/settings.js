@@ -208,15 +208,21 @@ export function hookLabel(command, depth = 0) {
   const words = [];
   const inner = [];
   let lastInterpreter = false;
+  // After `sh -c CODE`, the words up to the next operator are `$0`, `$1`, ...: data, never names.
+  let shellArgs = false;
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
     if (token.op) {
       // A heredoc body is data, never a name: stop reading the command there.
       if (token.op.startsWith('<<')) break;
-      if (/^[;&|()]/u.test(token.op)) lastInterpreter = false;
+      if (/^[;&|()]/u.test(token.op)) {
+        lastInterpreter = false;
+        shellArgs = false;
+      }
       if (/^[<>]/u.test(token.op) && tokens[i + 1] && tokens[i + 1].word !== undefined) i += 1;
       continue;
     }
+    if (shellArgs) continue;
     const word = token.word;
     const prev = words[words.length - 1];
     const prevBase = prev && base(prev);
@@ -226,7 +232,8 @@ export function hookLabel(command, depth = 0) {
     if (/^(?:-e|-c|-p|-r|--eval|--print)$/u.test(word) && prevBase && SHELLS.has(prevBase)) {
       const code = tokens[i + 1];
       if (code && code.word !== undefined) {
-        if (SHELLS.has(prevBase) && word === '-c' && depth < 2) inner.push(hookLabel(code.word, depth + 1));
+        if (word === '-c' && depth < 2) inner.push(hookLabel(code.word, depth + 1));
+        if (word === '-c') shellArgs = true;
         i += 1;
       }
       continue;

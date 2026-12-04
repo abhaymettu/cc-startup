@@ -133,7 +133,7 @@ Node >= 18, ESM, plain JavaScript, one dependency (the tokenizer). `bin: {"cc-st
 ## 10. Tests decide done
 
 Fixtures under `test/fixtures/<name>/` each hold a `config/` dir and a `project/` dir, run with `--config-dir`, `--cwd` and `CC_STARTUP_MANAGED_DIR` pointed inside the fixture, and `HOME` set to the fixture so nothing real is read.
-- Timing order: hooks sleeping 0.1, 0.3, 0.6 s and a server that delays `initialize` by 0.4 s rank in exactly that order, durations within [sleep, sleep + 400 ms].
+- Timing order: hooks sleeping 0.1, 0.6, 2.0 s and a server that delays `initialize` by 1.2 s each measure within [sleep, sleep + 400 ms + load slack]; every pair whose windows cannot overlap ranks in sleep order, which on an idle machine (slack under 100 ms) is all six pairs, so the ranking is exact.
 - Vacuous-truth guard: each fixture hook writes a sentinel file containing its own start and end epoch ms; every item reported `ran: true` has a sentinel, every sentinel belongs to an item reported `ran: true`, and a fixture with a missing command (exit 127) is reported `ran: false` with no sentinel. A floor asserts at least 3 hooks ran, so an empty run cannot pass.
 - Differential testing: (a) each hook's reported duration agrees with its own sentinel timestamps within 150 ms; (b) each item's token count equals `countTokens` run by the test on the exact expected string, written independently in the test (file text, `name: description`, tool JSON); (c) the fixture MCP server's declared tool list equals the tools the report counted.
 - Exact token counts: golden numbers for each fixture item checked into the test.
