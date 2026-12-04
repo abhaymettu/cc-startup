@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "shadowed-remote": {
+      "command": "node",
+      "args": ["./missing-user-server.js"]
+    },
+    "user-remote": {
+      "type": "sse",
+      "url": "http://127.0.0.1:9/mcp"
+    }
+  },
+  "projects": {}
+}

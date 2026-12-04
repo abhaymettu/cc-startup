@@ -1,0 +1,6 @@
+{
+  "enabledPlugins": {
+    "fixture-plugin": true,
+    "missing-plugin": true
+  }
+}

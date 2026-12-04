@@ -1,0 +1,24 @@
+{
+  "enabledMcpjsonServers": [
+    "fixture-tools",
+    "shadowed-remote",
+    "failing-server"
+  ],
+  "disabledMcpjsonServers": [
+    "disabled-server"
+  ],
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "slow hook",
+            "command": "node ./hooks/sleep-hook.mjs slow 600",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

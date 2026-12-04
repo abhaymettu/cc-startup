@@ -1,0 +1,141 @@
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+export const BIN = path.join(REPO_ROOT, 'bin', 'cc-startup.js');
+
+export function fixturePath(name) {
+  return path.join(REPO_ROOT, 'test', 'fixtures', ...name.split('/'));
+}
+
+export async function copyFixture(name) {
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'ccs-fixture-'));
+  const destination = path.join(temporary, 'fixture');
+  await fs.cp(fixturePath(name), destination, { recursive: true });
+  return destination;
+}
+
+export async function runCcStartup(fixtureRoot, { args = [], extraEnv = {}, timeoutMs = 15000 } = {}) {
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'ccs-run-'));
+  const outDir = path.join(temporary, 'out');
+  const sentinelDir = path.join(temporary, 'sentinels');
+  const projectDir = path.join(fixtureRoot, 'project');
+  const configDir = path.join(fixtureRoot, 'config');
+  const managedDir = path.join(fixtureRoot, 'managed');
+  const env = {
+    PATH: process.env.PATH || '/usr/bin:/bin',
+    HOME: fixtureRoot,
+    CLAUDE_CONFIG_DIR: configDir,
+    CC_STARTUP_MANAGED_DIR: managedDir,
+    CC_STARTUP_SENTINEL_DIR: sentinelDir,
+    LANG: process.env.LANG || 'C.UTF-8',
+    ...extraEnv,
+  };
+
+  const result = await spawnProcess([
+    '--cwd', projectDir,
+    '--config-dir', configDir,
+    '--out', outDir,
+    ...args,
+  ], env, timeoutMs);
+
+  const jsonPath = path.join(outDir, 'cc-startup.json');
+  const htmlPath = path.join(outDir, 'cc-startup.html');
+  const reportText = await readIfPresent(jsonPath);
+  const html = await readIfPresent(htmlPath);
+  return {
+    ...result,
+    temporary,
+    outDir,
+    sentinelDir,
+    jsonPath,
+    htmlPath,
+    report: reportText ? JSON.parse(reportText) : null,
+    html,
+  };
+}
+
+async function spawnProcess(args, env, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [BIN, ...args], {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+    });
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`cc-startup timed out after ${timeoutMs} ms`));
+    }, timeoutMs);
+    child.on('error', reject);
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr });
+    });
+  });
+}
+
+export async function readIfPresent(file) {
+  try {
+    return await fs.readFile(file, 'utf8');
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+export async function hashTree(root) {
+  const entries = {};
+  await walk(root, root);
+  return entries;
+
+  async function walk(directory, base) {
+    const children = await fs.readdir(directory, { withFileTypes: true });
+    children.sort((a, b) => a.name.localeCompare(b.name));
+    for (const child of children) {
+      const file = path.join(directory, child.name);
+      const relative = path.relative(base, file);
+      if (child.isDirectory()) {
+        await walk(file, base);
+      } else if (child.isFile()) {
+        const [data, stat] = await Promise.all([fs.readFile(file), fs.stat(file)]);
+        entries[relative] = {
+          sha256: crypto.createHash('sha256').update(data).digest('hex'),
+          mtimeMs: stat.mtimeMs,
+        };
+      }
+    }
+  }
+}
+
+export async function readSentinel(sentinelDir, name) {
+  const file = path.join(sentinelDir, `${name}.json`);
+  return JSON.parse(await fs.readFile(file, 'utf8'));
+}
+
+export async function sentinelNames(sentinelDir) {
+  try {
+    return (await fs.readdir(sentinelDir)).filter((name) => name.endsWith('.json')).sort();
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+export function findItem(report, kind, name) {
+  return report.items.find((item) => item.kind === kind && item.name === name);
+}
+
+export function itemNames(report, kind) {
+  return report.items.filter((item) => item.kind === kind).map((item) => item.name);
+}
