@@ -115,13 +115,33 @@ export function parseFrontmatter(text) {
 function scalarValue(rawValue, continuation) {
   const block = rawValue.match(/^([|>])([+-]?)\d*(?:\s+#.*)?$/u);
   if (block) return blockScalar(block[1], block[2], continuation);
-  if (rawValue.startsWith('"') || rawValue.startsWith("'")) {
-    return quoted([rawValue, ...continuation.map((line) => line.trim())].join(' ').trim());
-  }
+  if (rawValue.startsWith('"') || rawValue.startsWith("'")) return quoted(foldQuoted(rawValue, continuation));
   const lines = [rawValue, ...continuation.map((line) => line.trim())]
     .map(stripComment)
     .filter((line) => line !== '');
   return lines.join(' ').trim();
+}
+
+// Flow folding for quoted scalars: a line break between text is a space, each blank line is a
+// newline, and in double quotes a line ending in an unescaped backslash joins with nothing.
+function foldQuoted(first, continuation) {
+  const lines = [first, ...continuation];
+  while (lines.length > 1 && lines[lines.length - 1].trim() === '') lines.pop();
+  let out = lines[0].trimEnd();
+  let blanks = 0;
+  for (const raw of lines.slice(1)) {
+    const line = raw.trim();
+    if (line === '') {
+      blanks += 1;
+      continue;
+    }
+    const escapedBreak = first[0] === '"' && /(^|[^\\])(\\\\)*\\$/u.test(out);
+    if (escapedBreak) out = out.slice(0, -1);
+    else out += blanks > 0 ? '\n'.repeat(blanks) : ' ';
+    out += line;
+    blanks = 0;
+  }
+  return out;
 }
 
 function stripComment(line) {
