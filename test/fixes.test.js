@@ -217,3 +217,37 @@ test('F7 S5 stdout names every hook or server that failed', async () => {
   assert.match(run.stdout, /hook\s+no-such-command-ccs\s+user\s+exit 127: command not found/u);
   assert.match(run.stdout, /mcp\s+broken\s+user\s+\S/u);
 });
+
+test('F18 S6 a malformed run removes a stale report from --out', async () => {
+  const root = await makeFixture({ 'config/settings.json': '{}\n' });
+  const first = await runCcStartup(root, { args: ['--no-run'] });
+  assert.equal(first.code, 0, first.stderr);
+  await fs.writeFile(path.join(root, 'config', 'settings.json'), '{ not json');
+  const out = first.outDir;
+  const second = await runCcStartup(root, { args: ['--no-run', '--out', out] });
+  assert.equal(second.code, 2);
+  await assert.rejects(fs.access(path.join(out, 'cc-startup.json')));
+  await assert.rejects(fs.access(path.join(out, 'cc-startup.html')));
+});
+
+test('F18 S1 --timeout-ms 0 and a missing --cwd exit 2', async () => {
+  const root = await makeFixture({});
+  const zero = await runCcStartup(root, { args: ['--timeout-ms', '0'] });
+  assert.equal(zero.code, 2);
+  const missing = path.join(root, 'no-such-project');
+  const gone = await runCcStartup(root, { args: ['--cwd', missing] });
+  assert.equal(gone.code, 2);
+  assert.match(gone.stderr, /no-such-project/u);
+  await assert.rejects(fs.access(missing), 'a missing --cwd must not be created');
+});
+
+test('F20 S7 the shareable HTML carries hook names, never full commands', async () => {
+  const root = await makeFixture({});
+  await fs.writeFile(path.join(root, 'config', 'settings.json'),
+    JSON.stringify(hooksSettings('API_TOKEN=s3cret-value /bin/echo hi')));
+  const run = await runCcStartup(root);
+  assert.equal(run.code, 0, run.stderr);
+  assert.ok(run.html.includes('echo'), 'vacuous-truth guard: the hook is on the chart');
+  assert.ok(!run.html.includes('s3cret-value'));
+  assert.match(run.html, /approximate/u);
+});
