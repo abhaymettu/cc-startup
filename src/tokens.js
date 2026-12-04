@@ -1,7 +1,18 @@
-import { countTokens } from '@anthropic-ai/tokenizer';
+import { getTokenizer } from '@anthropic-ai/tokenizer';
 import { utf8Bytes } from './util.js';
 
-export { countTokens };
+// Same steps as the package's countTokens (NFKC, encode with all special tokens allowed), but one
+// tokenizer for the whole run: countTokens builds and frees a fresh one on every call, which made a
+// real setup of a few hundred items take seconds.
+let tokenizer = null;
+
+export function countTokens(text) {
+  if (tokenizer === null) {
+    tokenizer = getTokenizer();
+    process.once('exit', () => tokenizer.free());
+  }
+  return tokenizer.encode(text.normalize('NFKC'), 'all').length;
+}
 
 export function applyTokenCounts(items) {
   for (const item of items) {

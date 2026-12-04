@@ -3,7 +3,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { before, test } from 'node:test';
 import { renderHtml } from '../src/html.js';
-import { countTokens } from '../src/tokens.js';
+import { countTokens } from '@anthropic-ai/tokenizer';
+import { countTokens as reusedCountTokens } from '../src/tokens.js';
+import { hookLabel } from '../src/settings.js';
 import {
   copyFixture,
   findItem,
@@ -782,3 +784,19 @@ function independentSchemaText(tool) {
     input_schema: tool.inputSchema,
   });
 }
+
+test('S4 differential testing: the reused tokenizer equals the package countTokens', () => {
+  const samples = ['', 'plain text', 'Ünïcödé ﬁ ligature and emoji \u{1F600}', '<|endoftext|> special', '{"name":"x","input_schema":{}}', 'a'.repeat(5000)];
+  for (const text of samples) assert.equal(reusedCountTokens(text), countTokens(text), JSON.stringify(text.slice(0, 30)));
+});
+
+test('S2 hook names are the script or program a command runs, never the whole command', () => {
+  const cases = [
+    ['/x/hooks/is-lane 2>/dev/null && exit 0; /usr/bin/python3 -I -X pycache_prefix=/x/c /x/hooks/guard-selftest.py session', 'guard-selftest.py'],
+    ["/x/bin/brain-hubs 2>/dev/null | /usr/bin/python3 -c 'import json'", 'brain-hubs'],
+    ["/bin/sh -c 'rex __internal session-start --agent claude 2>/dev/null || true'", 'rex'],
+    ['"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh" claude', 'session-start.sh'],
+    ['sleep 0.3; echo hi', 'sleep'],
+  ];
+  for (const [command, label] of cases) assert.equal(hookLabel(command), label, command);
+});
