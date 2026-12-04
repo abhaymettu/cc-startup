@@ -26,6 +26,8 @@ export async function runCcStartup(fixtureRoot, {
   useDefaultCwd = false,
   useEnvConfig = false,
   useDefaultOut = false,
+  processCwd = null,
+  clearConfigEnv = false,
 } = {}) {
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'ccs-run-'));
   const outDir = path.join(temporary, 'out');
@@ -42,13 +44,14 @@ export async function runCcStartup(fixtureRoot, {
     LANG: process.env.LANG || 'C.UTF-8',
     ...extraEnv,
   };
+  if (clearConfigEnv) delete env.CLAUDE_CONFIG_DIR;
 
   const cliArgs = [];
   if (!useDefaultCwd) cliArgs.push('--cwd', projectDir);
   if (!useEnvConfig) cliArgs.push('--config-dir', configDir);
   if (!useDefaultOut) cliArgs.push('--out', outDir);
   cliArgs.push(...args);
-  const result = await spawnProcess(cliArgs, env, timeoutMs, projectDir);
+  const result = await spawnProcess(cliArgs, env, timeoutMs, processCwd || projectDir);
 
   const jsonPath = path.join(outDir, 'cc-startup.json');
   const htmlPath = path.join(outDir, 'cc-startup.html');
