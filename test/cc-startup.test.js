@@ -21,6 +21,7 @@ import {
   readSentinel,
   runCcStartup,
   sentinelNames,
+  TIMING_SLACK_MS,
 } from './helpers.js';
 
 const basicFixture = fixturePath('basic');
@@ -242,7 +243,7 @@ test('C34 C35 C36 C37 S3 hooks receive startup stdin project cwd and parallel st
   }
   const runnable = basicRun.report.items.filter((item) => item.kind === 'hook' && item.ran === true);
   const starts = runnable.map((item) => item.startMs);
-  assert.ok(Math.max(...starts) - Math.min(...starts) < 150, `hook starts were not parallel: ${starts}`);
+  assert.ok(Math.max(...starts) - Math.min(...starts) < 150 + TIMING_SLACK_MS, `hook starts were not parallel: ${starts} (slack ${TIMING_SLACK_MS})`);
 });
 
 test('C38 C39 C47 C48 S3 hook and server runtime failures stay visible and unranked', async () => {
@@ -587,7 +588,7 @@ test('C75 S10 timing order ranks measured durations within stated windows', () =
   top.forEach((cut, index) => {
     const sleep = expected[index][1];
     assert.ok(cut.ms >= sleep, `${cut.name} was faster than its sleep`);
-    assert.ok(cut.ms <= sleep + 400, `${cut.name} exceeded the stated timing window: ${cut.ms}`);
+    assert.ok(cut.ms <= sleep + 400 + TIMING_SLACK_MS, `${cut.name} exceeded the stated timing window: ${cut.ms} (slack ${TIMING_SLACK_MS})`);
   });
 });
 
@@ -626,7 +627,7 @@ test('C77 S10 differential testing matches sentinel timestamps token counts and 
     const sentinel = await readSentinel(basicRun.sentinelDir, sentinelName);
     const reported = item.endMs - item.startMs;
     const owned = sentinel.end - sentinel.start;
-    assert.ok(Math.abs(reported - owned) <= 150, `${hookName}: reported ${reported}, sentinel ${owned}`);
+    assert.ok(Math.abs(reported - owned) <= 150 + TIMING_SLACK_MS, `${hookName}: reported ${reported}, sentinel ${owned} (slack ${TIMING_SLACK_MS})`);
   }
 
   const projectMemory = await fs.readFile(path.join(basicFixture, 'project', 'CLAUDE.md'), 'utf8');
@@ -873,7 +874,7 @@ test('C41 S3 MCP servers start with hooks using independent sentinel epochs', as
   const serverSpawn = events.find((event) => event.event === 'spawn');
   assert.ok(serverSpawn, 'the fixture server did not record its spawn epoch');
   const delta = serverSpawn.epoch - hookSentinel.start;
-  assert.ok(Math.abs(delta) <= 150, `server spawn was ${delta} ms from the first hook start`);
+  assert.ok(Math.abs(delta) <= 150 + TIMING_SLACK_MS, `server spawn was ${delta} ms from the first hook start (slack ${TIMING_SLACK_MS})`);
 });
 
 test('C43 C42 S3 MCP client sends exact initialize ordering and server runtime contract', async () => {

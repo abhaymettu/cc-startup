@@ -116,10 +116,21 @@ function scalarValue(rawValue, continuation) {
   const block = rawValue.match(/^([|>])([+-]?)\d*(?:\s+#.*)?$/u);
   if (block) return blockScalar(block[1], block[2], continuation);
   if (rawValue.startsWith('"') || rawValue.startsWith("'")) return quoted(foldQuoted(rawValue, continuation));
-  const lines = [rawValue, ...continuation.map((line) => line.trim())]
-    .map(stripComment)
-    .filter((line) => line !== '');
-  return lines.join(' ').trim();
+  // Plain folding: a break between text lines is a space, each blank line is a newline.
+  const lines = [rawValue, ...continuation].map(stripComment);
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  let out = '';
+  let blanks = 0;
+  for (const line of lines) {
+    if (line === '') {
+      blanks += 1;
+      continue;
+    }
+    if (out !== '') out += blanks > 0 ? '\n'.repeat(blanks) : ' ';
+    out += line;
+    blanks = 0;
+  }
+  return out;
 }
 
 // Flow folding for quoted scalars: a line break between text is a space, each blank line is a

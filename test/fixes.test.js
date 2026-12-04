@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { countTokens } from '@anthropic-ai/tokenizer';
-import { BIN, runCcStartup } from './helpers.js';
+import { BIN, runCcStartup, TIMING_SLACK_MS } from './helpers.js';
 
 async function makeFixture(files) {
   const root = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'ccs-fix-')), 'fixture');
@@ -303,18 +303,29 @@ test('C14 C15 D6 S2 all four settings files are read and a hook only in local se
 });
 
 // Review round 2.
-test('C97 R1 S3 a fast hook is not inflated by the servers spawned after it', async () => {
-  const root = await makeFixture({ 'project/idle.js': 'setTimeout(() => {}, 5000);\n' });
-  await fs.writeFile(path.join(root, 'config', 'settings.json'), JSON.stringify(hooksSettings('true')));
-  const mcpServers = {};
-  for (let i = 0; i < 10; i += 1) mcpServers[`idle${i}`] = { command: process.execPath, args: [path.join(root, 'project', 'idle.js')] };
-  await fs.writeFile(path.join(root, 'config', '.claude.json'), JSON.stringify({ mcpServers }));
-  const run = await runCcStartup(root, { args: ['--timeout-ms', '1500'], timeoutMs: 30000 });
-  assert.equal(run.code, 0, run.stderr);
-  const hook = run.report.items.find((item) => item.kind === 'hook');
-  assert.equal(hook.ran, true);
-  assert.ok(hook.endMs - hook.startMs < 60, `true took ${hook.endMs - hook.startMs} ms beside 10 servers`);
-});
+// A synchronous spawn loop stamps every exit after the last spawn, so the fast hook's end would
+// come after every later start. Ordering, not a fixed bound, so a loaded machine cannot flake it.
+for (const where of ['hooks', 'servers']) {
+  test(`C97 R1 V10 S3 a fast hook ends before the last of 40 later ${where} starts`, async () => {
+    const root = await makeFixture({ 'project/idle.js': 'setTimeout(() => {}, 5000);\n' });
+    const commands = ['true'];
+    const mcpServers = {};
+    for (let i = 0; i < 40; i += 1) {
+      if (where === 'hooks') commands.push(`sleep 2 # ${i}`);
+      else mcpServers[`idle${i}`] = { command: process.execPath, args: [path.join(root, 'project', 'idle.js')] };
+    }
+    await fs.writeFile(path.join(root, 'config', 'settings.json'), JSON.stringify(hooksSettings(...commands)));
+    await fs.writeFile(path.join(root, 'config', '.claude.json'), JSON.stringify({ mcpServers }));
+    const run = await runCcStartup(root, { args: ['--timeout-ms', '4000'], timeoutMs: 60000 });
+    assert.equal(run.code, 0, run.stderr);
+    const fast = run.report.items.find((item) => item.kind === 'hook' && item.command === 'true');
+    assert.equal(fast.ran, true);
+    const others = run.report.items.filter((item) => item !== fast && (item.kind === 'hook' || item.kind === 'mcp') && typeof item.startMs === 'number');
+    assert.equal(others.length, 40, 'vacuous-truth guard: all 40 later spawns were measured');
+    const lastStart = Math.max(...others.map((item) => item.startMs));
+    assert.ok(fast.endMs < lastStart, `fast hook ended at ${fast.endMs}, last later start at ${lastStart}`);
+  });
+}
 
 test('C21 R2 S2 plugin.json skills and agents paths are scanned', async () => {
   const root = await makeFixture({
@@ -542,4 +553,69 @@ test('C60 V9 a failed cleanup never turns malformed input into exit 1', async (t
   } finally {
     await fs.chmod(out, 0o700);
   }
+});
+
+test('C96 C106 V11 more YAML forms match PyYAML', async () => {
+  const { parseFrontmatter } = await import('../src/listings.js');
+  const desc = (yaml) => parseFrontmatter(`---\nname: x\ndescription: ${yaml}---\n`).description;
+  assert.equal(desc('>\n  a\n\n    more\n  b\n'), 'a\n\n  more\nb\n');
+  assert.equal(desc('"x\\x41\\u00e9y"\n'), 'xAéy');
+  assert.equal(desc('plain one\n  two\n\n  three\n'), 'plain one two\nthree');
+});
+
+test('C21 V12 plugin.json agents may name a single file, and a non-path value exits 2', async () => {
+  const base = {
+    'config/settings.json': { enabledPlugins: { p: true } },
+    'config/plugins/installed_plugins.json': { version: 2, plugins: { p: [{ installPath: 'plugins/p' }] } },
+    'config/plugins/p/extra/solo.md': '---\nname: solo\ndescription: one agent file\n---\n',
+  };
+  const ok = await makeFixture({ ...base, 'config/plugins/p/.claude-plugin/plugin.json': { name: 'p', agents: './extra/solo.md' } });
+  const run = await runCcStartup(ok);
+  assert.equal(run.code, 0, run.stderr);
+  assert.ok(run.report.items.some((item) => item.kind === 'agent' && item.name === 'solo' && item.tokens > 0));
+  for (const bad of [{ skills: 5 }, { agents: ['./a', 7] }]) {
+    const root = await makeFixture({ ...base, 'config/plugins/p/.claude-plugin/plugin.json': { name: 'p', ...bad } });
+    const failed = await runCcStartup(root);
+    assert.equal(failed.code, 2, JSON.stringify(bad));
+    assert.match(failed.stderr, /plugin\.json/);
+  }
+});
+
+test('C86 C87 C104 C105 V13 token rows show 3 names then +N more, cut counts, and after-view ran counts', async () => {
+  const files = { 'config/CLAUDE.md': `${'big memory '.repeat(500)}\n` };
+  for (const n of ['s1', 's2', 's3', 's4', 's5']) files[`config/skills/${n}/SKILL.md`] = `---\nname: ${n}\ndescription: skill ${n}\n---\n`;
+  const root = await makeFixture(files);
+  await fs.writeFile(path.join(root, 'config', 'settings.json'), JSON.stringify(hooksSettings('sleep 0.3', 'true')));
+  const run = await runCcStartup(root, { args: ['--what-if', '1'] });
+  assert.equal(run.code, 0, run.stderr);
+  const before = run.html.slice(run.html.indexOf('id="view-before"'), run.html.indexOf('id="view-after"'));
+  const after = run.html.slice(run.html.indexOf('id="view-after"'));
+  const skillLine = before.match(/<span class="items">([^<]*s[1-5] [^<]*)<\/span>/u)[1];
+  assert.equal((skillLine.match(/\bs[1-5] \d/gu) || []).length, 3, skillLine);
+  assert.match(skillLine, /\+2 more$/u);
+  assert.match(after, /1 cut<\/span>/u);
+  // The sleep hook is the top time cut, so the after view counts one hook ran, the before view two.
+  assert.match(before, /<b>2 \/ 0<\/b>/u);
+  assert.match(after, /<b>1 \/ 0<\/b>/u);
+});
+
+test('C69 V14 a dollar sign in a cut item name does not corrupt the markup', async () => {
+  const { renderHtml } = await import('../src/html.js');
+  const item = { id: 'memory:user:$&$`x', kind: 'memory', name: "$&$`$'x", source: 'user', tokens: 50, bytes: 100 };
+  const report = {
+    cwd: '/p', items: [item], totals: { wallMs: 0, tokens: 50 }, cuts: { time: [], token: [], plugin: [] },
+    whatIf: { n: 1, removed: { union: [item.id] }, totals: { wallMs: 0, tokens: 0 } },
+    tokenizer: '@anthropic-ai/tokenizer@0.0.4',
+  };
+  const html = renderHtml(report);
+  const after = html.slice(html.indexOf('id="view-after"'));
+  assert.ok(after.includes('<s class="ghost">cut: $&amp;$`$&#39;x 50</s></span><span></span></div>') || after.includes("<s class=\"ghost\">cut: $&amp;$`$'x 50</s></span><span></span></div>"), after.slice(0, 2000));
+});
+
+test('C81 V15 hook labels: clobber redirects, digits glued to a word, inline interpreter code', async () => {
+  const { hookLabel } = await import('../src/settings.js');
+  assert.equal(hookLabel('cmd >| f.sh'), 'cmd');
+  assert.equal(hookLabel('foo2>err.sh'), 'foo2');
+  assert.equal(hookLabel("node -e 'TOKEN=abc123 run()'"), 'node');
+  assert.equal(hookLabel('python3 -c "print(1)"'), 'python3');
 });
