@@ -73,7 +73,7 @@ Hooks run the way Claude Code runs them at startup: all matched SessionStart hoo
 stdio MCP servers start together with the hooks (Claude Code connects in parallel).
 - Spawn `command` + `args` with merged `env`, cwd `P`. Send JSON-RPC `initialize` (protocolVersion `2025-06-18`, clientInfo `{name:"cc-startup",version}`, empty capabilities), wait for its result, send `notifications/initialized`, then `tools/list` (following `nextCursor` until absent).
 - Recorded: spawn offset, initialize-result offset, tools/list-complete offset, tool count. Then the child is killed (SIGTERM, SIGKILL after 2 s).
-- A server is `ran: true` exactly when `initialize` returned a result. Spawn failure, exit before that result, non-JSON-RPC output, an error response or a timeout before it give `ran: false` with the reason and stderr's last 500 bytes. Blank stdout lines are ignored.
+- A server is `ran: true` exactly when `initialize` returned a result. Spawn failure, exit before that result, non-JSON-RPC output, an error response or a timeout before it give `ran: false` with the reason and stderr's last 500 bytes. Blank stdout lines are ignored; any other line that is not a JSON object with `jsonrpc: "2.0"` is non-JSON-RPC output.
 - `tools/list` is sent only when the initialize result declares a `tools` capability; otherwise the server has 0 tools and ends at initialize. A failure after initialize (error response, exit, timeout during `tools/list`) keeps `ran: true`, counts the tools listed so far, and is recorded as `note`.
 - Schema tokens: for each tool, the JSON string of `{name, description, input_schema}` (input_schema = `inputSchema`), tokens summed per server.
 
@@ -106,7 +106,7 @@ Exit 2 with one line on stderr naming the file and the problem, no report writte
 - `hooks` is present and not an object, `hooks.SessionStart` is present and not an array, an entry's `hooks` is not an array, or a command hook has no string `command`;
 - `mcpServers` is not an object, or a stdio server has no string `command`;
 - a server's `${VAR}` is unset with no default;
-- a SessionStart `matcher` is not a valid regex.
+- a SessionStart `matcher` is present and not a string (`null` included), or not a valid regex.
 An unreadable file (permissions) is also exit 2. A malformed input never becomes an empty list or a 0.
 
 ## 7. Flame chart HTML
