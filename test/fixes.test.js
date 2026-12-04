@@ -55,7 +55,7 @@ process.stdin.on('data', (c) => {
 function send(o) { process.stdout.write(JSON.stringify(o) + '\\n'); }
 `;
 
-test('F2 S3 a hook that backgrounds a process is timed to its own exit and the process is left alone', async () => {
+test('C98 F2 S3 a hook that backgrounds a process is timed to its own exit and the process is left alone', async () => {
   const root = await makeFixture({});
   const pidFile = path.join(root, 'bg.pid');
   await fs.writeFile(path.join(root, 'config', 'settings.json'),
@@ -71,7 +71,7 @@ test('F2 S3 a hook that backgrounds a process is timed to its own exit and the p
   process.kill(pid, 'SIGKILL');
 });
 
-test('F1 S3 Ctrl-C kills every hook and server it started', async () => {
+test('C12 F1 S3 Ctrl-C kills every hook and server it started', async () => {
   const root = await makeFixture({ 'project/server.js': 'setInterval(() => {}, 1000);\n' });
   const hookPid = path.join(root, 'hook.pid');
   await fs.writeFile(path.join(root, 'config', 'settings.json'),
@@ -105,7 +105,7 @@ test('F1 S3 Ctrl-C kills every hook and server it started', async () => {
   assert.deepEqual(await serverPids(), [], 'server still alive after Ctrl-C');
 });
 
-test('F3 S2 an @import that names a directory is skipped, not a fatal error', async () => {
+test('C30 F3 S2 an @import that names a directory is skipped, not a fatal error', async () => {
   const root = await makeFixture({ 'project/CLAUDE.md': 'See @docs for more.\n', 'project/docs/a.md': 'x\n' });
   const run = await runCcStartup(root, { args: ['--no-run'] });
   assert.equal(run.code, 0, run.stderr);
@@ -114,7 +114,7 @@ test('F3 S2 an @import that names a directory is skipped, not a fatal error', as
   assert.equal(imported.tokens, 0);
 });
 
-test('F4 S2 skill descriptions in YAML block and multi-line forms count their whole text', async () => {
+test('C96 F4 S2 skill descriptions in YAML block and multi-line forms count their whole text', async () => {
   const root = await makeFixture({
     'config/skills/folded/SKILL.md': '---\nname: folded\ndescription: >-\n  first line\n  second line\n---\nbody\n',
     'config/skills/literal/SKILL.md': '---\nname: literal\ndescription: |\n  one\n  two\n---\nbody\n',
@@ -136,7 +136,7 @@ test('F4 S2 skill descriptions in YAML block and multi-line forms count their wh
   }
 });
 
-test('F5 S2 plugin servers and hooks in the flat .mcp.json form and in plugin.json are found', async () => {
+test('C21 F5 S2 plugin servers and hooks in the flat .mcp.json form and in plugin.json are found', async () => {
   const root = await makeFixture({
     'config/settings.json': { enabledPlugins: { flat: true, manifest: true } },
     'config/plugins/installed_plugins.json': {
@@ -159,7 +159,7 @@ test('F5 S2 plugin servers and hooks in the flat .mcp.json form and in plugin.js
   assert.equal(hook.ran, true);
 });
 
-test('F5 S6 a plugin .mcp.json of an unknown shape fails closed', async () => {
+test('C21 C60 F5 S6 a plugin .mcp.json of an unknown shape fails closed', async () => {
   const root = await makeFixture({
     'config/settings.json': { enabledPlugins: { odd: true } },
     'config/plugins/installed_plugins.json': { version: 2, plugins: { odd: [{ installPath: 'plugins/odd' }] } },
@@ -171,7 +171,7 @@ test('F5 S6 a plugin .mcp.json of an unknown shape fails closed', async () => {
   assert.equal(run.report, null);
 });
 
-test('F14 S2 a plugin installed at user scope and for another project resolves to the user install', async () => {
+test('C20 F14 S2 a plugin installed at user scope and for another project resolves to the user install', async () => {
   const root = await makeFixture({
     'config/settings.json': { enabledPlugins: { two: true } },
     'config/plugins/installed_plugins.json': {
@@ -191,7 +191,7 @@ test('F14 S2 a plugin installed at user scope and for another project resolves t
 });
 
 for (const mode of ['resources', 'blank']) {
-  test(`F6 S3 a server whose initialize succeeded counts as started (${mode})`, async () => {
+  test(`C99 C47 F6 S3 a server whose initialize succeeded counts as started (${mode})`, async () => {
     const root = await makeFixture({ 'project/server.js': SERVER });
     await fs.writeFile(path.join(root, 'config', '.claude.json'), JSON.stringify({
       mcpServers: { srv: { command: process.execPath, args: [path.join(root, 'project', 'server.js')], env: { MODE: mode } } },
@@ -205,7 +205,7 @@ for (const mode of ['resources', 'blank']) {
   });
 }
 
-test('F7 S5 stdout names every hook or server that failed', async () => {
+test('C59 F7 S5 stdout names every hook or server that failed', async () => {
   const root = await makeFixture({});
   await fs.writeFile(path.join(root, 'config', 'settings.json'), JSON.stringify(hooksSettings('no-such-command-ccs')));
   await fs.writeFile(path.join(root, 'config', '.claude.json'), JSON.stringify({
@@ -218,7 +218,7 @@ test('F7 S5 stdout names every hook or server that failed', async () => {
   assert.match(run.stdout, /mcp\s+broken\s+user\s+\S/u);
 });
 
-test('F18 S6 a malformed run removes a stale report from --out', async () => {
+test('C60 F18 S6 a malformed run removes a stale report from --out', async () => {
   const root = await makeFixture({ 'config/settings.json': '{}\n' });
   const first = await runCcStartup(root, { args: ['--no-run'] });
   assert.equal(first.code, 0, first.stderr);
@@ -230,7 +230,7 @@ test('F18 S6 a malformed run removes a stale report from --out', async () => {
   await assert.rejects(fs.access(path.join(out, 'cc-startup.html')));
 });
 
-test('F18 S1 --timeout-ms 0 and a missing --cwd exit 2', async () => {
+test('C95 F18 S1 --timeout-ms 0 and a missing --cwd exit 2', async () => {
   const root = await makeFixture({});
   const zero = await runCcStartup(root, { args: ['--timeout-ms', '0'] });
   assert.equal(zero.code, 2);
@@ -241,7 +241,7 @@ test('F18 S1 --timeout-ms 0 and a missing --cwd exit 2', async () => {
   await assert.rejects(fs.access(missing), 'a missing --cwd must not be created');
 });
 
-test('F20 S7 the shareable HTML carries hook names, never full commands', async () => {
+test('C101 F20 S7 the shareable HTML carries hook names, never full commands', async () => {
   const root = await makeFixture({});
   await fs.writeFile(path.join(root, 'config', 'settings.json'),
     JSON.stringify(hooksSettings('API_TOKEN=s3cret-value /bin/echo hi')));
@@ -252,7 +252,7 @@ test('F20 S7 the shareable HTML carries hook names, never full commands', async 
   assert.match(run.html, /approximate/u);
 });
 
-test('D3 S6 a SessionStart matcher that is null or not a string fails closed', async () => {
+test('C62 D3 S6 a SessionStart matcher that is null or not a string fails closed', async () => {
   for (const matcher of [null, 7, ['startup']]) {
     const root = await makeFixture({
       'config/settings.json': { hooks: { SessionStart: [{ matcher, hooks: [{ type: 'command', command: 'echo x' }] }] } },
@@ -264,7 +264,7 @@ test('D3 S6 a SessionStart matcher that is null or not a string fails closed', a
   }
 });
 
-test('D4 S3 a reply without the jsonrpc 2.0 envelope is non-JSON-RPC output', async () => {
+test('C48 D4 S3 a reply without the jsonrpc 2.0 envelope is non-JSON-RPC output', async () => {
   const root = await makeFixture({
     'project/server.js': `
 let b = '';
@@ -283,7 +283,7 @@ process.stdin.on('data', (c) => { b += c; let i;
   assert.equal(server.reason, 'non-JSON-RPC output');
 });
 
-test('D6 S2 all four settings files are read and a hook only in local settings runs', async () => {
+test('C14 C15 D6 S2 all four settings files are read and a hook only in local settings runs', async () => {
   const sentinel = (name) => `echo ${name} >> "$CLAUDE_PROJECT_DIR/../ran.txt"`;
   const root = await makeFixture({
     'managed/managed-settings.json': hooksSettings(sentinel('managed')),
@@ -303,7 +303,7 @@ test('D6 S2 all four settings files are read and a hook only in local settings r
 });
 
 // Review round 2.
-test('R1 S3 a fast hook is not inflated by the servers spawned after it', async () => {
+test('C97 R1 S3 a fast hook is not inflated by the servers spawned after it', async () => {
   const root = await makeFixture({ 'project/idle.js': 'setTimeout(() => {}, 5000);\n' });
   await fs.writeFile(path.join(root, 'config', 'settings.json'), JSON.stringify(hooksSettings('true')));
   const mcpServers = {};
@@ -316,7 +316,7 @@ test('R1 S3 a fast hook is not inflated by the servers spawned after it', async 
   assert.ok(hook.endMs - hook.startMs < 60, `true took ${hook.endMs - hook.startMs} ms beside 10 servers`);
 });
 
-test('R2 S2 plugin.json skills and agents paths are scanned', async () => {
+test('C21 R2 S2 plugin.json skills and agents paths are scanned', async () => {
   const root = await makeFixture({
     'config/settings.json': { enabledPlugins: { deep: true } },
     'config/plugins/installed_plugins.json': { version: 2, plugins: { deep: [{ installPath: 'plugins/deep' }] } },
@@ -346,7 +346,7 @@ process.stdin.on('data', (c) => { b += c; let i;
 `;
 
 for (const mode of ['error', 'exit']) {
-  test(`R3 S3 a tools/list ${mode} after initialize keeps ran true with a visible note`, async () => {
+  test(`C100 C59 C66 R3 S3 a tools/list ${mode} after initialize keeps ran true with a visible note`, async () => {
     const root = await makeFixture({ 'project/server.js': TOOLS_FAIL_SERVER(mode) });
     await fs.writeFile(path.join(root, 'config', '.claude.json'), JSON.stringify({
       mcpServers: { half: { command: process.execPath, args: [path.join(root, 'project', 'server.js')] } },
@@ -361,7 +361,7 @@ for (const mode of ['error', 'exit']) {
   });
 }
 
-test('R3 S3 Ctrl-C and a timeout kill the whole process group, grandchildren included', async () => {
+test('C12 C46 R3 S3 Ctrl-C and a timeout kill the whole process group, grandchildren included', async () => {
   const root = await makeFixture({});
   const pidA = path.join(root, 'a.pid');
   const pidB = path.join(root, 'b.pid');
@@ -393,13 +393,13 @@ test('R3 S3 Ctrl-C and a timeout kill the whole process group, grandchildren inc
   assert.ok(!alive(pid2), 'grandchild survived the timeout');
 });
 
-test('R3 S5 equal time cuts break ties by id ascending', async () => {
+test('C57 R3 S5 equal time cuts break ties by id ascending', async () => {
   const { computeCuts } = await import('../src/report.js');
   const items = ['hook:user:b', 'hook:user:a', 'hook:user:c'].map((id) => ({ id, kind: 'hook', ran: true, startMs: 0, endMs: 5, name: id, source: 'user' }));
   assert.deepEqual(computeCuts(items).time.map((cut) => cut.id), ['hook:user:a', 'hook:user:b', 'hook:user:c']);
 });
 
-test('R3 S3 servers run with the project directory as cwd', async () => {
+test('C42 R3 S3 servers run with the project directory as cwd', async () => {
   const root = await makeFixture({
     'project/server.js': `require('fs').writeFileSync(require('path').join(__dirname, '..', 'server-cwd.txt'), process.cwd()); setTimeout(() => {}, 5000);\n`,
   });
@@ -411,13 +411,13 @@ test('R3 S3 servers run with the project directory as cwd', async () => {
   assert.equal(await fs.realpath(await fs.readFile(path.join(root, 'server-cwd.txt'), 'utf8')), await fs.realpath(path.join(root, 'project')));
 });
 
-test('R4 S7 a hook name never falls back to raw command text', async () => {
+test('C81 C101 R4 S7 a hook name never falls back to raw command text', async () => {
   const { hookLabel } = await import('../src/settings.js');
   assert.equal(hookLabel('API_KEY=sk-secret-123'), 'hook');
   assert.equal(hookLabel(''), 'hook');
 });
 
-test('R4 S2 hooks dedupe per plugin root and files dedupe per kind', async () => {
+test('C82 C83 R4 S2 hooks dedupe per plugin root and files dedupe per kind', async () => {
   const root = await makeFixture({
     'config/settings.json': { enabledPlugins: { p1: true, p2: true } },
     'config/plugins/installed_plugins.json': { version: 2, plugins: { p1: [{ installPath: 'plugins/p1' }], p2: [{ installPath: 'plugins/p2' }] } },
@@ -433,7 +433,7 @@ test('R4 S2 hooks dedupe per plugin root and files dedupe per kind', async () =>
   assert.ok(run.report.items.some((item) => item.kind === 'memory' && item.name === '@agents/shared.md' && item.tokens > 0));
 });
 
-test('R4 S3 a server-initiated request does not break the handshake', async () => {
+test('C47 R4 S3 a server-initiated request does not break the handshake', async () => {
   const root = await makeFixture({ 'project/server.js': TOOLS_FAIL_SERVER('error').replace("send({ id: m.id, error: { code: -1, message: 'boom' } })", "send({ id: m.id, result: { tools: [{ name: 'x', inputSchema: {} }] } })") });
   await fs.writeFile(path.join(root, 'config', '.claude.json'), JSON.stringify({
     mcpServers: { pinger: { command: process.execPath, args: [path.join(root, 'project', 'server.js')] } },
