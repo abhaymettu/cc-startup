@@ -113,8 +113,11 @@ export function parseFrontmatter(text) {
 // The YAML scalar forms frontmatter uses: block literal and folded with chomping indicators,
 // plain multi-line with trailing comments, and single or double quoted.
 function scalarValue(rawValue, continuation) {
-  const block = rawValue.match(/^([|>])([+-]?)\d*(?:\s+#.*)?$/u);
-  if (block) return blockScalar(block[1], block[2], continuation);
+  const block = rawValue.match(/^([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?(?:\s+#.*)?$/u);
+  if (block) {
+    const [, style, chompA, indentA, indentB, chompB] = block;
+    return blockScalar(style, chompA || chompB || '', continuation, Number(indentA || indentB) || null);
+  }
   if (rawValue.startsWith('"') || rawValue.startsWith("'")) return quoted(foldQuoted(rawValue, continuation));
   // Plain folding: a break between text lines is a space, each blank line is a newline.
   const lines = [rawValue, ...continuation].map(stripComment);
@@ -160,7 +163,9 @@ function stripComment(line) {
   return (match ? line.slice(0, match.index) : line).trim();
 }
 
-function blockScalar(style, chomp, continuation) {
+// `explicitIndent` is the header's indentation indicator; keys here are top level, so it is the
+// content indent itself.
+function blockScalar(style, chomp, continuation, explicitIndent = null) {
   const lines = [...continuation];
   let trailing = 0;
   while (lines.length > 0 && lines[lines.length - 1].trim() === '') {
@@ -168,7 +173,7 @@ function blockScalar(style, chomp, continuation) {
     trailing += 1;
   }
   if (lines.length === 0) return '';
-  const indent = Math.min(...lines.filter((line) => line.trim()).map((line) => line.match(/^\s*/u)[0].length));
+  const indent = explicitIndent ?? Math.min(...lines.filter((line) => line.trim()).map((line) => line.match(/^\s*/u)[0].length));
   const body = lines.map((line) => (line.trim() === '' ? '' : line.slice(indent)));
   let text;
   if (style === '|') {

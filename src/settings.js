@@ -156,22 +156,88 @@ const SCRIPT_EXT = /\.(?:py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl|php|lua)$/u;
 const WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'env', 'exec', 'command', 'nohup', 'time', 'timeout',
   'python', 'python3', 'node', 'bun', 'deno', 'ruby', 'perl', 'npx', 'uvx', 'uv', 'run']);
 
+const INTERPRETERS = /^(?:node|deno|bun|python[0-9.]*|ruby|perl|php)$/u;
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash']);
+const SAFE_LABEL = /^[\w.@+-]{1,80}$/u;
+
+// Split a command the way sh does for words: quotes and backslashes group, and `; & | ( ) < >`
+// are operators. Expansions are left as text.
+export function shellWords(command) {
+  const tokens = [];
+  let word = null;
+  const text = String(command);
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "'") {
+      const close = text.indexOf("'", i + 1);
+      const end = close === -1 ? text.length : close;
+      word = (word ?? '') + text.slice(i + 1, end);
+      i = end;
+    } else if (ch === '"') {
+      word = word ?? '';
+      for (i += 1; i < text.length && text[i] !== '"'; i += 1) {
+        if (text[i] === '\\' && i + 1 < text.length && '"\\$`\n'.includes(text[i + 1])) i += 1;
+        word += text[i];
+      }
+    } else if (ch === '\\') {
+      word = (word ?? '') + (text[i + 1] ?? '');
+      i += 1;
+    } else if (/\s/u.test(ch)) {
+      if (word !== null) tokens.push({ word });
+      word = null;
+    } else if (';&|()<>'.includes(ch)) {
+      if (word !== null) tokens.push({ word });
+      word = null;
+      let op = ch;
+      while (i + 1 < text.length && (ch === '<' || ch === '>') && '<>&|'.includes(text[i + 1])) op += text[(i += 1)];
+      tokens.push({ op });
+    } else {
+      word = (word ?? '') + ch;
+    }
+  }
+  if (word !== null) tokens.push({ word });
+  return tokens;
+}
+
 // A short display name for a command hook: the first script file it runs, else the first program
-// that is not a shell, interpreter or wrapper. The full command stays in `command`.
-export function hookLabel(command) {
-  const words = String(command)
-    // Drop redirect targets (`> out.sh`, `2>>log`, `< in.sh`) before picking a word.
-    .replace(/(^|[\s;&|])\d*[<>]+[&|]?\s*\S+|[<>]+[&|]?\s*\S+/gu, '$1 ')
-    // Inline code given to an interpreter (`node -e '...'`, `python3 -c "..."`) is never a name.
-    .replace(/((?:^|\/|\s)(?:node|deno|bun|python[0-9.]*|ruby|perl|php)\s+(?:-e|-c|-p|-r|--eval|--print))\s+('[^']*'|"(?:[^"\\]|\\.)*"|\S+)/gu, '$1 ')
-    .split(/[\s;&|()]+/u)
-    .map((word) => word.replace(/^['"]+|['"]+$/gu, ''))
-    .filter((word) => word && !word.startsWith('-') && !/[<>=]/u.test(word) && !/^\d+$/u.test(word));
-  const base = (word) => word.split('/').filter(Boolean).pop() || word;
-  const script = words.find((word) => SCRIPT_EXT.test(word));
+// that is not a shell, interpreter or wrapper, else that wrapper. Inline code (`node -e`,
+// `python3 -c`), assignments, redirect targets and flags are never names; `sh -c '...'` is
+// named by its inner command. The full command stays in `command`.
+export function hookLabel(command, depth = 0) {
+  const tokens = shellWords(command);
+  const words = [];
+  const inner = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token.op) {
+      if (/^[<>]/u.test(token.op) && tokens[i + 1] && tokens[i + 1].word !== undefined && !/&$/u.test(token.op)) i += 1;
+      continue;
+    }
+    const word = token.word;
+    const prev = words[words.length - 1];
+    const prevBase = prev && base(prev);
+    if (/^(?:-e|-c|-p|-r|--eval|--print)$/u.test(word) && prevBase && (INTERPRETERS.test(prevBase) || SHELLS.has(prevBase))) {
+      const code = tokens[i + 1];
+      if (code && code.word !== undefined) {
+        if (SHELLS.has(prevBase) && word === '-c' && depth < 2) inner.push(hookLabel(code.word, depth + 1));
+        i += 1;
+      }
+      continue;
+    }
+    if (word === '' || word.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/u.test(word) || /^\d+$/u.test(word)) continue;
+    words.push(word);
+  }
+  const named = words.filter((word) => !(word.startsWith('$') && !word.includes('/')) && SAFE_LABEL.test(base(word)));
+  const script = named.find((word) => SCRIPT_EXT.test(word));
   if (script) return base(script);
-  const program = words.find((word) => !(word.startsWith('$') && !word.includes('/')) && !WRAPPERS.has(base(word)));
+  const program = named.find((word) => !WRAPPERS.has(base(word)));
   if (program) return base(program);
-  const wrapper = words.find((word) => WRAPPERS.has(base(word)));
+  const fromInner = inner.find((label) => label !== 'hook');
+  if (fromInner) return fromInner;
+  const wrapper = named.find((word) => WRAPPERS.has(base(word)));
   return wrapper ? base(wrapper) : 'hook';
+}
+
+function base(word) {
+  return word.split('/').filter(Boolean).pop() || word;
 }
