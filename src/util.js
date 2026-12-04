@@ -92,5 +92,9 @@ export function assignStableIds(items) {
 }
 
 export function compareIdsAscending(a, b) {
-  return String(a.id).localeCompare(String(b.id));
+  const left = String(a.id);
+  const right = String(b.id);
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
 }

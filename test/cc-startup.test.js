@@ -40,6 +40,23 @@ test('S1 command line writes reports and prints ranked cut list', () => {
   assert.equal(path.basename(basicRun.htmlPath), 'cc-startup.html');
 });
 
+test('S1 defaults use process cwd CLAUDE_CONFIG_DIR and the cwd report directory', async () => {
+  const copy = await copyFixture('malformed/bad-hooks');
+  await fs.writeFile(path.join(copy, 'config', 'settings.json'), '{}\n');
+  const run = await runCcStartup(copy, {
+    args: ['--no-run'],
+    useDefaultCwd: true,
+    useEnvConfig: true,
+    useDefaultOut: true,
+  });
+  assert.equal(run.code, 0, run.stderr);
+  const defaultJson = path.join(copy, 'project', 'cc-startup-report', 'cc-startup.json');
+  const defaultHtml = path.join(copy, 'project', 'cc-startup-report', 'cc-startup.html');
+  assert.ok(await fs.readFile(defaultJson, 'utf8'));
+  assert.ok((await fs.readFile(defaultHtml, 'utf8')).includes('<!doctype html>'));
+  assert.ok(run.stdout.includes(`HTML: ${defaultHtml}`));
+});
+
 test('S1 --json prints the report instead of the cut list', async () => {
   const run = await runCcStartup(basicFixture, { args: ['--no-run', '--json'] });
   assert.equal(run.code, 0, run.stderr);

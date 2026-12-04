@@ -44,7 +44,7 @@ async function discoverAgents(root, source) {
   if (!entries) return [];
   const items = [];
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+    if ((!entry.isFile() && !entry.isSymbolicLink()) || !entry.name.endsWith('.md')) continue;
     const file = path.join(root, entry.name);
     const text = await readTextFile(file);
     if (text === null) continue;
