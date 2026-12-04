@@ -125,8 +125,8 @@ export function extractSessionHooks(hooksValue, { file, source, pluginRoot = nul
 }
 
 function matcherMatchesStartup(matcher, file) {
-  if (matcher === undefined || matcher === null || matcher === '' || matcher === '*') return true;
-  if (typeof matcher !== 'string') malformed(file, 'SessionStart matcher is not a valid regex');
+  if (matcher === undefined || matcher === '' || matcher === '*') return true;
+  if (typeof matcher !== 'string') malformed(file, `SessionStart matcher is not a string: ${JSON.stringify(matcher)}`);
   let regex;
   try {
     regex = new RegExp(matcher);
