@@ -305,6 +305,8 @@ test('S5 report shape totals and tie-broken cut rankings are consistent', () => 
     assert.equal(typeof item.name, 'string');
     assert.equal(typeof item.bytes, 'number');
     assert.equal(typeof item.tokens, 'number');
+    assert.equal(Object.hasOwn(item, 'env'), false, item.id);
+    assert.equal(Object.hasOwn(item, 'args'), false, item.id);
   }
   const expectedTokens = report.items.reduce((sum, item) => sum + item.tokens, 0);
   const expectedBytes = report.items.reduce((sum, item) => sum + item.bytes, 0);

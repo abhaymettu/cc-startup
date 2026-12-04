@@ -48,6 +48,7 @@ function stripInternalFields(item) {
   delete item._content;
   delete item._stdout;
   delete item._tools;
+  delete item.args;
   delete item.env;
   delete item.configFile;
   delete item.pluginRoot;
