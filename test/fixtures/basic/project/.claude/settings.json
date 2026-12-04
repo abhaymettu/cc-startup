@@ -14,7 +14,7 @@
           {
             "type": "command",
             "name": "slow hook",
-            "command": "node ./hooks/sleep-hook.mjs slow 600",
+            "command": "./hooks/sleep-hook.sh slow 0.6",
             "timeout": 5
           }
         ]

@@ -127,6 +127,18 @@ test('S2 user project MCP scope participates in precedence', async () => {
   assert.equal(findItem(run.report, 'mcp', 'project-user-remote').skipped, 'not measured: remote');
 });
 
+test('S2 project memory discovery walks to HOME but not past its parent', async () => {
+  const copy = await copyFixture('malformed/bad-hooks');
+  await fs.writeFile(path.join(copy, 'config', 'settings.json'), '{}\n');
+  await fs.writeFile(path.join(copy, 'CLAUDE.md'), 'home ancestor memory\n');
+  await fs.writeFile(path.join(path.dirname(copy), 'CLAUDE.md'), 'outside home parent memory\n');
+  const run = await runCcStartup(copy, { args: ['--no-run'] });
+  assert.equal(run.code, 0, run.stderr);
+  const memoryPaths = run.report.items.filter((item) => item.kind === 'memory').map((item) => item.path || '');
+  assert.ok(memoryPaths.includes(path.join(copy, 'CLAUDE.md')));
+  assert.ok(!memoryPaths.includes(path.join(path.dirname(copy), 'CLAUDE.md')));
+});
+
 test('S2 discovery counts memory imports once and ignores code spans', () => {
   const memory = basicRun.report.items.filter((item) => item.kind === 'memory');
   const byPath = (suffix) => memory.filter((item) => item.path && item.path.endsWith(suffix));
@@ -197,13 +209,14 @@ test('S2 enabled plugins contribute hooks MCP servers skills and agents', async 
 test('S3 hooks receive startup stdin project cwd and parallel starts', async () => {
   for (const name of ['fast', 'mid', 'slow']) {
     const sentinel = await readSentinel(basicRun.sentinelDir, name);
-    const input = JSON.parse(sentinel.input);
+    const input = JSON.parse(await fs.readFile(path.join(basicRun.sentinelDir, `${name}.input`), 'utf8'));
     assert.equal(input.hook_event_name, 'SessionStart');
     assert.equal(input.source, 'startup');
     assert.equal(input.cwd, projectDir);
     assert.equal(input.transcript_path, '');
     assert.match(input.session_id, /^cc-startup-\d+$/u);
-    assert.equal(sentinel.projectDir, projectDir);
+    const sentinelProjectDir = await fs.readFile(path.join(basicRun.sentinelDir, `${name}.projectdir`), 'utf8');
+    assert.equal(sentinelProjectDir, projectDir);
   }
   const runnable = basicRun.report.items.filter((item) => item.kind === 'hook' && item.ran === true);
   const starts = runnable.map((item) => item.startMs);
@@ -226,6 +239,23 @@ test('S3 hook and server runtime failures stay visible and unranked', async () =
   const ranked = new Set(basicRun.report.cuts.time.map((cut) => cut.name));
   assert.ok(!ranked.has('missing command'));
   assert.ok(!ranked.has('failing-server'));
+});
+
+test('S3 nonzero hook exit still counts as a measured run', async () => {
+  const copy = await copyFixture('malformed/bad-hooks');
+  await fs.writeFile(path.join(copy, 'config', 'settings.json'), `${JSON.stringify({
+    hooks: {
+      SessionStart: [{
+        hooks: [{ type: 'command', name: 'exit one hook', command: 'exit 1' }],
+      }],
+    },
+  }, null, 2)}\n`);
+  const run = await runCcStartup(copy);
+  assert.equal(run.code, 0, run.stderr);
+  const hook = findItem(run.report, 'hook', 'exit one hook');
+  assert.equal(hook.ran, true);
+  assert.equal(hook.exitCode, 1);
+  assert.equal(hook.tokens, 0);
 });
 
 test('S3 hook timeout is reported without dropping the item', async () => {
