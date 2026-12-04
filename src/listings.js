@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { readdirIfPresent, readTextFile } from './util.js';
+import { NOT_A_FILE, readdirIfPresent, readTextFile } from './util.js';
 
 export async function discoverListings({ configDir, cwd, plugins }) {
   const items = [];
@@ -26,8 +26,8 @@ async function discoverSkills(root, source) {
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
     const file = path.join(root, entry.name, 'SKILL.md');
-    const text = await readTextFile(file);
-    if (text === null) continue;
+    const text = await readTextFile(file, { allowNotFile: true });
+    if (text === null || text === NOT_A_FILE) continue;
     items.push(listingItem({
       kind: 'skill',
       source,
@@ -46,8 +46,8 @@ async function discoverAgents(root, source) {
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if ((!entry.isFile() && !entry.isSymbolicLink()) || !entry.name.endsWith('.md')) continue;
     const file = path.join(root, entry.name);
-    const text = await readTextFile(file);
-    if (text === null) continue;
+    const text = await readTextFile(file, { allowNotFile: true });
+    if (text === null || text === NOT_A_FILE) continue;
     items.push(listingItem({
       kind: 'agent',
       source,
@@ -86,23 +86,43 @@ export function parseFrontmatter(text) {
   const result = {};
 
   for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    const match = line.match(/^([A-Za-z_][A-Za-z0-9_-]*):(?:\s*(.*))?$/u);
+    const match = lines[index].match(/^([A-Za-z_][A-Za-z0-9_-]*):(?:\s+(.*?))?\s*$/u);
     if (!match) continue;
     const [, key, rawValue = ''] = match;
-    if (key !== 'name' && key !== 'description') continue;
-    if (rawValue === '|' || rawValue === '>') {
-      const collected = [];
-      while (index + 1 < lines.length && /^\s+/u.test(lines[index + 1])) {
-        index += 1;
-        collected.push(lines[index].trim());
-      }
-      result[key] = rawValue === '|' ? collected.join('\n') : collected.join(' ');
-    } else {
-      result[key] = unquote(rawValue.trim());
-    }
+    // Continuation lines: indented or blank, up to the next top-level key.
+    let end = index;
+    while (end + 1 < lines.length && (/^\s+\S/u.test(lines[end + 1]) || lines[end + 1].trim() === '')) end += 1;
+    const continuation = lines.slice(index + 1, end + 1);
+    if (key === 'name' || key === 'description') result[key] = scalarValue(rawValue, continuation);
+    index = end;
   }
   return result;
+}
+
+// The YAML scalar forms frontmatter uses: block literal and folded with chomping indicators,
+// plain multi-line, and single or double quoted on one line.
+function scalarValue(rawValue, continuation) {
+  const block = rawValue.match(/^([|>])([+-]?)\d*(?:\s+#.*)?$/u);
+  if (block) {
+    const [, style, chomp] = block;
+    while (continuation.length > 0 && continuation[continuation.length - 1].trim() === '') continuation.pop();
+    const indent = Math.min(...continuation.filter((line) => line.trim()).map((line) => line.match(/^\s*/u)[0].length));
+    const body = continuation.map((line) => line.slice(Number.isFinite(indent) ? indent : 0));
+    let text;
+    if (style === '|') {
+      text = body.join('\n');
+    } else {
+      text = body.reduce((acc, line) => {
+        if (line === '') return `${acc}\n`;
+        if (acc === '' || acc.endsWith('\n')) return acc + line;
+        return `${acc} ${line}`;
+      }, '');
+    }
+    if (text === '') return '';
+    return chomp === '-' ? text : `${text}\n`;
+  }
+  const lines = [rawValue, ...continuation.map((line) => line.trim())].filter((line) => line !== '');
+  return unquote(lines.join(' ').trim());
 }
 
 function unquote(value) {
