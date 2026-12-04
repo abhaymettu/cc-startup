@@ -164,7 +164,7 @@ function renderView({ id, title, subtitle, items, totals, scaleMs, scaleTokens, 
 <div class="view-head"><h2>${escapeHtml(title)}</h2>${subtitle ? `<span class="meta">${escapeHtml(subtitle)}</span>` : ''}</div>
 <div class="tiles">
 <div class="tile"><b>${before ? was(before.wallMs, ' ms') : ''}${escapeHtml(wall)}</b><span>hooks and MCP servers before the first prompt</span></div>
-<div class="tile"><b>${before ? was(before.tokens, '') : ''}${escapeHtml(fmt.format(totals.tokens))}</b><span>context tokens before the first prompt</span></div>
+<div class="tile"><b>${before ? was(before.tokens, '') : ''}${escapeHtml(fmt.format(totals.tokens))}</b><span>approximate context tokens before the first prompt</span></div>
 <div class="tile"><b>${ran('hook')} / ${ran('mcp')}</b><span>hooks ran / stdio servers started${remote ? `, ${remote} remote` : ''}</span></div>
 </div>
 <h3>Wall time</h3>
@@ -182,7 +182,7 @@ function timelineRows(items, scaleMs, ghosts) {
   const pct = (ms) => `${Math.max(0, Math.min(100, (ms / scaleMs) * 100)).toFixed(2)}%`;
   const out = rows.map((item) => {
     const ghost = ghosts.has(item.id);
-    const head = `<div class="row${ghost ? ' ghost' : ''}" title="${escapeHtml(item.command || item.name)}"><span class="kind">${ghost ? `cut ${escapeHtml(item.kind)}` : escapeHtml(item.kind)}</span><span class="name">${escapeHtml(item.name)}</span>`;
+    const head = `<div class="row${ghost ? ' ghost' : ''}" title="${escapeHtml(item.name)}"><span class="kind">${ghost ? `cut ${escapeHtml(item.kind)}` : escapeHtml(item.kind)}</span><span class="name">${escapeHtml(item.name)}</span>`;
     if (typeof item.startMs !== 'number' || typeof item.endMs !== 'number') {
       const note = item.startMs === 'not run' ? 'not run' : (item.skipped || 'not measured');
       return `${head}<span class="note">${escapeHtml(note)}</span><span></span></div>`;
