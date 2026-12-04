@@ -2,10 +2,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { before, test } from 'node:test';
+import { performance } from 'node:perf_hooks';
+import { setTimeout as delay } from 'node:timers/promises';
 import { renderHtml } from '../src/html.js';
 import { countTokens } from '@anthropic-ai/tokenizer';
 import { countTokens as reusedCountTokens } from '../src/tokens.js';
 import { hookLabel } from '../src/settings.js';
+import { runHooks } from '../src/run-hooks.js';
+import { runMcpServers } from '../src/run-mcp.js';
+import { claudeJsonPath, defaultManagedDir } from '../src/util.js';
 import {
   copyFixture,
   findItem,
@@ -255,7 +260,7 @@ test('S3 nonzero hook exit still counts as a measured run', async () => {
   await fs.writeFile(path.join(copy, 'config', 'settings.json'), `${JSON.stringify({
     hooks: {
       SessionStart: [{
-        hooks: [{ type: 'command', name: 'exit one hook', command: 'exit 1' }],
+        hooks: [{ type: 'command', name: 'exit one hook', command: "printf 'nonzero stdout context\\n'; exit 1" }],
       }],
     },
   }, null, 2)}\n`);
@@ -264,6 +269,7 @@ test('S3 nonzero hook exit still counts as a measured run', async () => {
   const hook = findItem(run.report, 'hook', 'exit one hook');
   assert.equal(hook.ran, true);
   assert.equal(hook.exitCode, 1);
+  assert.ok(hook.stdoutBytes > 0, 'the fixture printed stdout before exiting nonzero');
   assert.equal(hook.tokens, 0);
 });
 
@@ -799,9 +805,9 @@ test('S4 differential testing: the reused tokenizer equals the package countToke
 
 test('S2 hook names are the script or program a command runs, never the whole command', () => {
   const cases = [
-    ['/x/hooks/is-lane 2>/dev/null && exit 0; /usr/bin/python3 -I -X pycache_prefix=/x/c /x/hooks/guard-selftest.py session', 'guard-selftest.py'],
-    ["/x/bin/brain-hubs 2>/dev/null | /usr/bin/python3 -c 'import json'", 'brain-hubs'],
-    ["/bin/sh -c 'rex __internal session-start --agent claude 2>/dev/null || true'", 'rex'],
+    ['/x/hooks/check-lane 2>/dev/null && exit 0; /usr/bin/python3 -I -X pycache_prefix=/x/c /x/hooks/check.py session', 'check.py'],
+    ["/x/bin/notify-hub 2>/dev/null | /usr/bin/python3 -c 'import json'", 'notify-hub'],
+    ["/bin/sh -c 'tool __internal session-start --agent claude 2>/dev/null || true'", 'tool'],
     ['"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh" claude', 'session-start.sh'],
     ['sleep 0.3; echo hi', 'sleep'],
   ];
@@ -829,3 +835,511 @@ test('S2 an identical hook command runs once and a file reached twice counts onc
   assert.equal(memories.filter((item) => item.skipped === 'duplicate').length, 1);
   assert.equal(run.report.totals.tokensByKind.memory, countTokens('shared memory text\n'));
 });
+
+test('C41 S3 MCP servers start with hooks using independent sentinel epochs', async () => {
+  const copy = await copyFixture('mutants');
+  const recordPath = path.join(copy, 'mcp-record.ndjson');
+  await writeJson(path.join(copy, 'config', 'settings.json'), {
+    enableAllProjectMcpServers: true,
+    hooks: {
+      SessionStart: [{
+        hooks: [{ type: 'command', name: 'parallel hook', command: './hook-sentinel.sh parallel 0.4', timeout: 5 }],
+      }],
+    },
+  });
+  await writeJson(path.join(copy, 'project', '.mcp.json'), {
+    mcpServers: {
+      recording: {
+        command: process.execPath,
+        args: ['./recording-server.js'],
+        env: { CC_STARTUP_MCP_RECORD: recordPath },
+      },
+    },
+  });
+  const run = await runCcStartup(copy);
+  assert.equal(run.code, 0, run.stderr);
+  const hookSentinel = await readSentinel(run.sentinelDir, 'parallel');
+  const events = await readJsonLines(recordPath);
+  const serverSpawn = events.find((event) => event.event === 'spawn');
+  assert.ok(serverSpawn, 'the fixture server did not record its spawn epoch');
+  const delta = serverSpawn.epoch - hookSentinel.start;
+  assert.ok(Math.abs(delta) <= 150, `server spawn was ${delta} ms from the first hook start`);
+});
+
+test('C43 C42 S3 MCP client sends exact initialize ordering and server runtime contract', async () => {
+  const copy = await copyFixture('basic');
+  const recordPath = path.join(copy, 'mcp-record.ndjson');
+  const run = await runCcStartup(copy, { extraEnv: { CC_STARTUP_MCP_RECORD: recordPath } });
+  assert.equal(run.code, 0, run.stderr);
+  const events = await readJsonLines(recordPath);
+  const spawn = events.find((event) => event.event === 'spawn');
+  assert.ok(spawn, 'the fixture server did not record its spawn');
+  assert.equal(spawn.cwd, path.join(copy, 'project'));
+  const messages = events.filter((event) => event.event === 'message').map((event) => event.message);
+  const initializeIndex = messages.findIndex((message) => message.method === 'initialize');
+  const initializedIndex = messages.findIndex((message) => message.method === 'notifications/initialized');
+  const toolsIndex = messages.findIndex((message) => message.method === 'tools/list');
+  assert.ok(initializeIndex !== -1, 'initialize was not received');
+  assert.ok(initializedIndex !== -1, 'notifications/initialized was not received');
+  assert.ok(toolsIndex !== -1, 'tools/list was not received');
+  assert.ok(initializeIndex < initializedIndex && initializedIndex < toolsIndex, 'MCP message ordering differed');
+  const initialize = messages[initializeIndex];
+  assert.equal(initialize.jsonrpc, '2.0');
+  assert.equal(initialize.params.protocolVersion, '2025-06-18');
+  assert.deepEqual(initialize.params.capabilities, {});
+  assert.deepEqual(initialize.params.clientInfo, { name: 'cc-startup', version: '0.1.0' });
+});
+
+test('C48 S3 failing server stderr tail is exactly the last 500 bytes', async () => {
+  const copy = await copyFixture('mutants');
+  await writeJson(path.join(copy, 'config', 'settings.json'), { enableAllProjectMcpServers: true });
+  await writeJson(path.join(copy, 'project', '.mcp.json'), {
+    mcpServers: {
+      stderr: {
+        command: process.execPath,
+        args: ['./recording-server.js'],
+        env: { CC_STARTUP_WRITE_STDERR: '1' },
+      },
+    },
+  });
+  const run = await runCcStartup(copy);
+  assert.equal(run.code, 0, run.stderr);
+  const server = findItem(run.report, 'mcp', 'stderr');
+  assert.equal(server.ran, false);
+  assert.equal(server.reason, 'exit before initialize result');
+  const expectedStderr = `${'prefix-'.repeat(120)}${'0123456789'.repeat(160)}\n`;
+  assert.ok(expectedStderr.length > 2000, 'vacuous-truth guard: the fixture stderr exceeds 2000 bytes');
+  assert.equal(server.stderrBytes, expectedStderr.length);
+  assert.equal(server.stderrTail.length, 500);
+  assert.equal(server.stderrTail, expectedStderr.slice(-500));
+});
+
+test('C35 S3 plugin hooks receive plugin root and project cwd when shell cwd differs', async () => {
+  const copy = await copyFixture('plugin');
+  const recordPath = path.join(copy, 'plugin-hook-record.json');
+  const run = await runCcStartup(copy, {
+    extraEnv: { CC_STARTUP_PLUGIN_RECORD: recordPath },
+    processCwd: copy,
+  });
+  assert.equal(run.code, 0, run.stderr);
+  const hook = findItem(run.report, 'hook', 'plugin hook');
+  assert.equal(hook.ran, true);
+  const record = JSON.parse(await fs.readFile(recordPath, 'utf8'));
+  assert.equal(record.cwd, path.join(copy, 'project'));
+  assert.equal(record.projectDir, path.join(copy, 'project'));
+  assert.equal(record.pluginRoot, path.join(copy, 'config', 'plugins', 'fixture-plugin'));
+});
+
+test('C19 S2 enabledPlugins later settings file wins per key', async () => {
+  const localDisables = await pluginEnablementRun(true, false);
+  assert.equal(localDisables.code, 0, localDisables.stderr);
+  assert.equal(localDisables.report.items.some((item) => item.source === 'plugin:fixture-plugin'), false);
+
+  const localEnables = await pluginEnablementRun(false, true);
+  assert.equal(localEnables.code, 0, localEnables.stderr);
+  assert.ok(localEnables.report.items.some((item) => item.source === 'plugin:fixture-plugin' && item.kind === 'hook'));
+});
+
+test('C30 S2 memory imports expand tilde against the fixture HOME', async () => {
+  const copy = await copyFixture('malformed/bad-hooks');
+  await fs.writeFile(path.join(copy, 'config', 'settings.json'), '{}\n');
+  await fs.writeFile(path.join(copy, 'project', 'CLAUDE.md'), 'root memory\n\n@~/tilde-import.md\n');
+  await fs.writeFile(path.join(copy, 'tilde-import.md'), 'tilde imported memory\n');
+  const run = await runCcStartup(copy, { args: ['--no-run'] });
+  assert.equal(run.code, 0, run.stderr);
+  const imported = run.report.items.find((item) => item.kind === 'memory' && item.path === path.join(copy, 'tilde-import.md'));
+  assert.ok(imported, 'the tilde import was not resolved against HOME');
+  assert.equal(imported.importedBy, path.join(copy, 'project', 'CLAUDE.md'));
+  assert.equal(imported.tokens, countTokens('tilde imported memory\n'));
+});
+
+test('C24 S2 disabled project MCP servers win over enabled lists and enable all', async () => {
+  const copy = await copyFixture('mutants');
+  await writeJson(path.join(copy, 'config', 'settings.json'), {
+    enableAllProjectMcpServers: true,
+    enabledMcpjsonServers: ['conflict'],
+    disabledMcpjsonServers: ['conflict'],
+  });
+  await writeJson(path.join(copy, 'project', '.mcp.json'), {
+    mcpServers: {
+      conflict: { command: process.execPath, args: ['./recording-server.js'] },
+      'all-only': { command: process.execPath, args: ['./recording-server.js'] },
+    },
+  });
+  const run = await runCcStartup(copy, { args: ['--no-run'] });
+  assert.equal(run.code, 0, run.stderr);
+  const names = run.report.items.filter((item) => item.kind === 'mcp').map((item) => item.name);
+  assert.ok(!names.includes('conflict'), 'disabledMcpjsonServers did not win');
+  assert.ok(names.includes('all-only'), 'enableAllProjectMcpServers did not keep an unrelated server');
+});
+
+test('C28 C42 S2 MCP variable expansion applies to command args and env', async () => {
+  const copy = await copyFixture('mutants');
+  const recordPath = path.join(copy, 'expansion-record.ndjson');
+  await writeJson(path.join(copy, 'config', 'settings.json'), { enableAllProjectMcpServers: true });
+  await writeJson(path.join(copy, 'project', '.mcp.json'), {
+    mcpServers: {
+      expansion: {
+        command: '${CC_STARTUP_TEST_NODE}',
+        args: ['./recording-server.js', '${CC_STARTUP_TEST_ARG}', '${CC_STARTUP_TEST_ARG_MISSING:-arg-default}'],
+        env: {
+          CC_STARTUP_MCP_RECORD: recordPath,
+          CC_STARTUP_ENV_VALUE: '${CC_STARTUP_TEST_ENV}',
+          CC_STARTUP_ENV_DEFAULT: '${CC_STARTUP_TEST_ENV_MISSING:-env-default}',
+        },
+      },
+    },
+  });
+  const run = await runCcStartup(copy, {
+    extraEnv: {
+      CC_STARTUP_TEST_NODE: process.execPath,
+      CC_STARTUP_TEST_ARG: 'arg-value',
+      CC_STARTUP_TEST_ENV: 'env-value',
+    },
+  });
+  assert.equal(run.code, 0, run.stderr);
+  const events = await readJsonLines(recordPath);
+  const spawn = events.find((event) => event.event === 'spawn');
+  assert.ok(spawn, 'the expanded server did not start');
+  assert.deepEqual(spawn.argv, ['arg-value', 'arg-default']);
+  assert.equal(spawn.env.CC_STARTUP_ENV_VALUE, 'env-value');
+  assert.equal(spawn.env.CC_STARTUP_ENV_DEFAULT, 'env-default');
+  assert.equal(spawn.cwd, path.join(copy, 'project'));
+  assert.equal(findItem(run.report, 'mcp', 'expansion').ran, true);
+});
+
+test('C38 S3 exit 126 hook is a failed run', async () => {
+  const copy = await copyFixture('mutants');
+  const script = path.join(copy, 'project', 'not-executable.sh');
+  await fs.writeFile(script, '#!/bin/sh\necho should not run\n');
+  await fs.chmod(script, 0o644);
+  await writeJson(path.join(copy, 'config', 'settings.json'), {
+    hooks: {
+      SessionStart: [{
+        hooks: [{ type: 'command', name: 'not executable', command: './not-executable.sh' }],
+      }],
+    },
+  });
+  const run = await runCcStartup(copy);
+  assert.equal(run.code, 0, run.stderr);
+  const hook = findItem(run.report, 'hook', 'not executable');
+  assert.equal(hook.ran, false);
+  assert.equal(hook.reason, 'exit 126');
+  assert.equal(hook.exitCode, 126);
+});
+
+test('C66 C67 S7 HTML splits MCP phases and stacks token segments widest first', () => {
+  const before = htmlSection(basicRun.html, 'before');
+  const serverRow = timelineRow(before, 'fixture-tools');
+  assert.ok(serverRow, 'fixture-tools timeline row is missing');
+  assert.equal((serverRow.match(/<span class="bar/gu) || []).length, 2, 'MCP timeline bar is not split into two spans');
+  assert.match(serverRow, /<span class="bar init/u);
+
+  const tokenRowPattern = /<span class="name">(?:skill listing|CLAUDE\.md|mcp schema|hook output|agent listing)<\/span><span class="track">((?:<span class="seg"[^>]*><\/span>)*)<\/span><span class="value"/gu;
+  const rows = [...before.matchAll(tokenRowPattern)];
+  assert.equal(rows.length, 5, 'expected one token row for each of the five kinds');
+  for (const row of rows) {
+    const widths = [...row[1].matchAll(/width:([\d.]+)%/gu)].map((match) => Number(match[1]));
+    assert.ok(widths.length > 0, 'vacuous-truth guard: token row has no item segments');
+    for (let index = 1; index < widths.length; index += 1) {
+      assert.ok(widths[index - 1] >= widths[index], `token segments are not widest first: ${widths}`);
+    }
+  }
+});
+
+test('C59 S5 stdout prints exactly ten lines for time and token rankings', async () => {
+  const copy = await copyFixture('mutants');
+  const hooks = Array.from({ length: 12 }, (_, index) => ({
+    type: 'command',
+    name: `ranked hook ${index}`,
+    command: `printf 'ranked hook ${index} context'`,
+  }));
+  await writeJson(path.join(copy, 'config', 'settings.json'), {
+    hooks: { SessionStart: [{ hooks }] },
+  });
+  const run = await runCcStartup(copy);
+  assert.equal(run.code, 0, run.stderr);
+  const timeLines = numberedCutLines(run.stdout, 'Time cuts (ms):', 'Token cuts (approximate tokens):');
+  const tokenLines = numberedCutLines(run.stdout, 'Token cuts (approximate tokens):', 'Plugin cuts (approximate tokens, longest hook or server ms):');
+  assert.equal(timeLines.length, 10, `time ranking lines: ${timeLines.length}`);
+  assert.equal(tokenLines.length, 10, `token ranking lines: ${tokenLines.length}`);
+  assert.deepEqual(timeLines.map((line) => Number(line.match(/^(\d+)\./u)[1])), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(tokenLines.map((line) => Number(line.match(/^(\d+)\./u)[1])), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+});
+
+test('C23 C6 C16 S1 config and managed paths honor explicit platform home and fallback', async () => {
+  const home = path.join(path.sep, 'fixture-home');
+  assert.equal(claudeJsonPath(path.join(home, '.claude'), home), path.join(home, '.claude.json'));
+  assert.equal(claudeJsonPath(path.join(home, 'custom-config'), home), path.join(home, 'custom-config', '.claude.json'));
+  assert.equal(defaultManagedDir({}, 'linux'), '/etc/claude-code');
+  assert.equal(defaultManagedDir({}, 'darwin'), '/Library/Application Support/ClaudeCode');
+  assert.equal(defaultManagedDir({ CC_STARTUP_MANAGED_DIR: path.join(path.sep, 'managed-override') }, 'linux'), path.join(path.sep, 'managed-override'));
+
+  const copy = await copyFixture('malformed/bad-hooks');
+  await fs.mkdir(path.join(copy, '.claude'), { recursive: true });
+  await fs.writeFile(path.join(copy, '.claude', 'settings.json'), '{}\n');
+  const run = await runCcStartup(copy, {
+    args: ['--no-run'],
+    useEnvConfig: true,
+    clearConfigEnv: true,
+  });
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(run.report.configDir, path.join(copy, '.claude'));
+});
+
+test('C25 S2 MCP precedence is local then project then user then plugin', async () => {
+  const copy = await copyFixture('plugin');
+  const projectDir = path.join(copy, 'project');
+  await fs.mkdir(path.join(projectDir, '.claude'), { recursive: true });
+  await writeJson(path.join(projectDir, '.claude', 'settings.json'), { enableAllProjectMcpServers: true });
+  await writeJson(path.join(copy, 'config', '.claude.json'), {
+    mcpServers: {
+      contested: { command: 'user-command' },
+    },
+    projects: {
+      [projectDir]: {
+        mcpServers: {
+          contested: { command: 'local-command' },
+        },
+      },
+    },
+  });
+  await writeJson(path.join(projectDir, '.mcp.json'), {
+    mcpServers: {
+      contested: { command: 'project-command' },
+    },
+  });
+  const pluginMcpPath = path.join(copy, 'config', 'plugins', 'fixture-plugin', '.mcp.json');
+  const pluginMcp = JSON.parse(await fs.readFile(pluginMcpPath, 'utf8'));
+  pluginMcp.mcpServers.contested = { command: 'plugin-command' };
+  await writeJson(pluginMcpPath, pluginMcp);
+
+  const run = await runCcStartup(copy, { args: ['--no-run'] });
+  assert.equal(run.code, 0, run.stderr);
+  const contested = run.report.items.filter((item) => item.kind === 'mcp' && item.name === 'contested');
+  assert.equal(contested.length, 4);
+  const winner = contested.find((item) => !item.skipped);
+  assert.ok(winner, 'no winning contested server was kept');
+  assert.equal(winner.source, 'local');
+  assert.equal(winner.command, 'local-command');
+  for (const source of ['project', 'user', 'plugin:fixture-plugin']) {
+    assert.ok(contested.some((item) => item.source === source && item.skipped === 'shadowed'), `${source} loser was not shadowed`);
+  }
+});
+
+test('C10 S3 hook and server default timeouts resolve to 60000 and 30000 ms', async () => {
+  const hookDelays = await captureTimerDelays(() => runHooks([{
+    kind: 'hook',
+    source: 'user',
+    name: 'default timeout hook',
+    command: 'exit 0',
+    timeoutMs: null,
+  }], { cwd: projectDir, profileStart: performance.now() }));
+  assert.ok(hookDelays.includes(60000), `hook timer delays: ${hookDelays}`);
+
+  const serverDelays = await captureTimerDelays(() => runMcpServers([{
+    kind: 'mcp',
+    source: 'user',
+    name: 'default timeout server',
+    command: process.execPath,
+    args: ['-e', 'process.exit(0)'],
+    env: {},
+  }], { cwd: projectDir, profileStart: performance.now(), version: '0.1.0' }));
+  assert.ok(serverDelays.includes(30000), `server timer delays: ${serverDelays}`);
+});
+
+test('C46 S3 SIGKILL escalates after SIGTERM for a server that ignores termination', async () => {
+  const copy = await copyFixture('mutants');
+  const recordPath = path.join(copy, 'trap-record.ndjson');
+  await writeJson(path.join(copy, 'config', 'settings.json'), { enableAllProjectMcpServers: true });
+  await writeJson(path.join(copy, 'project', '.mcp.json'), {
+    mcpServers: {
+      trap: {
+        command: process.execPath,
+        args: ['./recording-server.js'],
+        env: {
+          CC_STARTUP_MCP_RECORD: recordPath,
+          CC_STARTUP_TRAP_TERM: '1',
+        },
+      },
+    },
+  });
+  const started = Date.now();
+  const run = await runCcStartup(copy, { timeoutMs: 10000 });
+  assert.equal(run.code, 0, run.stderr);
+  assert.ok(Date.now() - started < 5000, 'SIGTERM-only termination or an overly long escalation delayed the run');
+  const server = findItem(run.report, 'mcp', 'trap');
+  assert.equal(server.ran, true);
+  const events = await readJsonLines(recordPath);
+  const spawn = events.find((event) => event.event === 'spawn');
+  assert.ok(spawn, 'the trapping server did not record its pid');
+  assert.ok(events.some((event) => event.event === 'sigterm'), 'the server did not receive SIGTERM first');
+  await assertProcessGone(spawn.pid, 3000);
+});
+
+test('C80 C3 C90 S8 every fixture tree keeps hashes and mtimes across runs', async () => {
+  const fixtures = [
+    'basic',
+    'plugin',
+    'malformed/bad-hooks',
+    'malformed/bad-json',
+    'malformed/bad-mcp',
+    'malformed/bad-regex',
+    'malformed/missing-env',
+    'mutants',
+  ];
+  for (const fixture of fixtures) {
+    const copy = await copyFixture(fixture);
+    const beforeHashes = await hashTree(copy);
+    assert.ok(Object.keys(beforeHashes).length > 0, `vacuous-truth guard: ${fixture} fixture tree is empty`);
+    await runCcStartup(copy, { args: ['--no-run'] });
+    const afterHashes = await hashTree(copy);
+    assert.deepEqual(afterHashes, beforeHashes, `${fixture} changed during the run`);
+  }
+});
+
+test('C12 C60 S1 internal errors exit 1 without a report', async () => {
+  const copy = await copyFixture('malformed/bad-hooks');
+  await fs.writeFile(path.join(copy, 'config', 'settings.json'), '{}\n');
+  const outFile = path.join(copy, 'out-file');
+  await fs.writeFile(outFile, 'not a directory\n');
+  const run = await runCcStartup(copy, { args: ['--no-run', '--out', outFile] });
+  assert.equal(run.code, 1);
+  assert.match(run.stderr, /^cc-startup: /u);
+  assert.equal(run.report, null);
+  assert.equal(run.html, null);
+});
+
+test('C88 C86 C87 C89 S7 HTML fixed layout cut list what-if and hash contract', () => {
+  const html = basicRun.html;
+  assert.match(html, /\.row \{ display: grid; grid-template-columns:/u);
+  for (const text of ['hooks and MCP servers before the first prompt', 'context tokens before the first prompt', 'hooks ran / stdio servers started']) {
+    assert.ok(html.includes(text), text);
+  }
+
+  const before = htmlSection(html, 'before');
+  const after = htmlSection(html, 'after');
+  assert.ok(after.includes('class="row ghost"'), 'cut rows are not retained as ghost rows');
+  assert.ok(after.includes('cut hook') || after.includes('cut mcp'), 'cut rows are not labelled cut');
+  assert.match(after, /<s>\d+(?: ms)?<\/s>/u, 'after tiles do not show struck before values');
+  assert.equal(timelineRow(after, 'mid hook'), timelineRow(before, 'mid hook'), 'before and after views do not share the same time scale');
+  assert.match(html, /\.row\.ghost \.bar \{[^}]*dashed/u);
+
+  assert.ok(html.includes('~/project'), 'cwd does not use the HOME tilde form');
+  for (const scriptNeedle of ["parts.indexOf('dark')", "parts.indexOf('light')", "document.getElementById('view-' + parts[0])"]) {
+    assert.ok(html.includes(scriptNeedle), scriptNeedle);
+  }
+
+  const many = Array.from({ length: 12 }, (_, index) => ({
+    id: `hook:user:cut ${index}`,
+    kind: 'hook',
+    name: `cut ${index}`,
+    source: 'user',
+    ms: 12 - index,
+    tokens: 12 - index,
+  }));
+  const synthetic = renderHtml({
+    version: '0.1.0',
+    tokenizer: '@anthropic-ai/tokenizer@0.0.4',
+    cwd: '/tmp/cuts',
+    items: [],
+    totals: { wallMs: 0, tokens: 0 },
+    cuts: {
+      time: many.map((cut) => ({ ...cut })),
+      token: many.map((cut) => ({ ...cut })),
+      plugin: many.map((cut, index) => ({ source: `plugin:cut-${index}`, tokens: 12 - index, items: 1, ms: 12 - index })),
+    },
+  });
+  assert.equal(countCutListItems(synthetic, 'Time'), 10);
+  assert.equal(countCutListItems(synthetic, 'Tokens'), 10);
+  assert.equal(countCutListItems(synthetic, 'Plugins'), 10);
+});
+
+async function pluginEnablementRun(userEnabled, localEnabled) {
+  const copy = await copyFixture('plugin');
+  const settingsPath = path.join(copy, 'config', 'settings.json');
+  const settings = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
+  settings.enabledPlugins['fixture-plugin'] = userEnabled;
+  await writeJson(settingsPath, settings);
+  await fs.mkdir(path.join(copy, 'project', '.claude'), { recursive: true });
+  await writeJson(path.join(copy, 'project', '.claude', 'settings.local.json'), {
+    enabledPlugins: { 'fixture-plugin': localEnabled },
+  });
+  return runCcStartup(copy, { args: ['--no-run'] });
+}
+
+async function writeJson(file, value) {
+  await fs.writeFile(file, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+async function readJsonLines(file) {
+  const text = await fs.readFile(file, 'utf8');
+  return text.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+}
+
+function numberedCutLines(stdout, startHeading, endHeading) {
+  const start = stdout.indexOf(startHeading);
+  assert.notEqual(start, -1, `missing ${startHeading}`);
+  const end = stdout.indexOf(endHeading, start + startHeading.length);
+  assert.notEqual(end, -1, `missing ${endHeading}`);
+  return stdout.slice(start + startHeading.length, end)
+    .split('\n')
+    .filter((line) => /^\d+\. /u.test(line));
+}
+
+function htmlSection(html, id) {
+  const marker = `<section class="view" id="view-${id}">`;
+  const start = html.indexOf(marker);
+  assert.notEqual(start, -1, `missing HTML view ${id}`);
+  const end = html.indexOf('</section>', start);
+  assert.notEqual(end, -1, `unterminated HTML view ${id}`);
+  return html.slice(start, end);
+}
+
+function timelineRow(html, name) {
+  const needle = `<span class="name">${name}</span>`;
+  const index = html.indexOf(needle);
+  if (index === -1) return null;
+  const start = html.lastIndexOf('<div class="row', index);
+  const end = html.indexOf('</div>', index);
+  return html.slice(start, end + '</div>'.length);
+}
+
+function countCutListItems(html, heading) {
+  const headingIndex = html.indexOf(`<h3>${heading}</h3>`);
+  assert.notEqual(headingIndex, -1, `missing ${heading} cut list`);
+  const listStart = html.indexOf('<ol>', headingIndex);
+  const listEnd = html.indexOf('</ol>', listStart);
+  assert.notEqual(listStart, -1, `missing ${heading} ordered list`);
+  assert.notEqual(listEnd, -1, `unterminated ${heading} ordered list`);
+  return (html.slice(listStart, listEnd).match(/<li>/gu) || []).length;
+}
+
+async function captureTimerDelays(callback) {
+  const originalSetTimeout = globalThis.setTimeout;
+  const delays = [];
+  globalThis.setTimeout = (fn, milliseconds, ...args) => {
+    delays.push(milliseconds);
+    return originalSetTimeout(fn, milliseconds, ...args);
+  };
+  try {
+    await callback();
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+  }
+  return delays;
+}
+
+async function assertProcessGone(pid, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if (error && error.code === 'ESRCH') return;
+      throw error;
+    }
+    if (Date.now() >= deadline) assert.fail(`process ${pid} was still alive after ${timeoutMs} ms`);
+    await delay(50);
+  }
+}

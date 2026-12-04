@@ -15,7 +15,7 @@ record({
 });
 
 if (process.env.CC_STARTUP_WRITE_STDERR === '1') {
-  process.stderr.write(`${'prefix-'.repeat(120)}${'0123456789'.repeat(160)}\n`);
+  fs.writeSync(2, `${'prefix-'.repeat(120)}${'0123456789'.repeat(160)}\n`);
   process.exit(1);
 }
 
