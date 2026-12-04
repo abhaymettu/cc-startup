@@ -207,16 +207,23 @@ export function hookLabel(command, depth = 0) {
   const tokens = shellWords(command);
   const words = [];
   const inner = [];
+  let lastInterpreter = false;
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
     if (token.op) {
-      if (/^[<>]/u.test(token.op) && tokens[i + 1] && tokens[i + 1].word !== undefined && !/&$/u.test(token.op)) i += 1;
+      // A heredoc body is data, never a name: stop reading the command there.
+      if (token.op.startsWith('<<')) break;
+      if (/^[;&|()]/u.test(token.op)) lastInterpreter = false;
+      if (/^[<>]/u.test(token.op) && tokens[i + 1] && tokens[i + 1].word !== undefined) i += 1;
       continue;
     }
     const word = token.word;
     const prev = words[words.length - 1];
     const prevBase = prev && base(prev);
-    if (/^(?:-e|-c|-p|-r|--eval|--print)$/u.test(word) && prevBase && (INTERPRETERS.test(prevBase) || SHELLS.has(prevBase))) {
+    // After an interpreter, only a script file can name the hook: inline code, module names and
+    // flag arguments (`-W ignore`, `-pe '...'`) are skipped.
+    if (lastInterpreter && !word.startsWith('-') && !SCRIPT_EXT.test(word)) continue;
+    if (/^(?:-e|-c|-p|-r|--eval|--print)$/u.test(word) && prevBase && SHELLS.has(prevBase)) {
       const code = tokens[i + 1];
       if (code && code.word !== undefined) {
         if (SHELLS.has(prevBase) && word === '-c' && depth < 2) inner.push(hookLabel(code.word, depth + 1));
@@ -226,6 +233,8 @@ export function hookLabel(command, depth = 0) {
     }
     if (word === '' || word.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/u.test(word) || /^\d+$/u.test(word)) continue;
     words.push(word);
+    if (INTERPRETERS.test(base(word))) lastInterpreter = true;
+    else if (SCRIPT_EXT.test(word)) lastInterpreter = false;
   }
   const named = words.filter((word) => !(word.startsWith('$') && !word.includes('/')) && SAFE_LABEL.test(base(word)));
   const script = named.find((word) => SCRIPT_EXT.test(word));

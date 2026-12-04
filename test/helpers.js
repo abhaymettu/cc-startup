@@ -20,7 +20,8 @@ export const TIMING_SLACK_MS = (() => {
     samples.push(performance.now() - start);
   }
   samples.sort((a, b) => a - b);
-  return Math.round(20 * samples[3]);
+  // Capped so a gross regression (hooks run one after another) still fails on a loaded box.
+  return Math.min(1000, Math.round(20 * samples[3]));
 })();
 
 export function fixturePath(name) {
