@@ -36,10 +36,10 @@ A missing file is skipped and listed in the report under `sources` with `present
 Tests can point the managed path elsewhere with env `CC_STARTUP_MANAGED_DIR`.
 
 SessionStart hooks: entries under `hooks.SessionStart[]` whose `matcher` is absent, empty, `*`, or a regex matching `startup`. Each `hooks[]` element with `type: "command"` is one item. Other types are listed as `skipped: unsupported type`.
-A hook's `name` is its own `name` field if set, else a short label: the basename of the first word that ends in a script extension (`.py`, `.sh`, `.js`, `.mjs`, `.ts`, `.rb`, ...), else the basename of the first word that is not a shell, interpreter or wrapper (`sh`, `bash`, `env`, `python3`, `node`, `npx`, ...), redirects, flags and `KEY=value` words skipped. The full command stays in `command`.
-An identical command reached twice (two settings files, or user and project being the same file) runs once, as Claude Code does; the later one is listed `skipped: duplicate`.
+A hook's `name` is its own `name` field if set, else a short label: the basename of the first word that ends in a script extension (`.py`, `.sh`, `.js`, `.mjs`, `.ts`, `.rb`, ...), else the basename of the first word that is not a shell, interpreter or wrapper (`sh`, `bash`, `env`, `python3`, `node`, `npx`, ...), redirects, flags and `KEY=value` words skipped; with neither, `hook`. Raw command text is never used as a name. The full command stays in `command`.
+An identical command from the same plugin root (or from settings) reached twice (two settings files, or user and project being the same file) runs once, as Claude Code does; the later one is listed `skipped: duplicate`.
 
-Plugins: `enabledPlugins` (merged across settings files, later file wins per key) entries set to `true`, resolved through `C/plugins/installed_plugins.json` (version 2: `plugins[name]` is a list of installs; the one whose `projectPath` is `P`, else the one with no `projectPath` at user scope). A plugin contributes `hooks/hooks.json` (same shape as settings `hooks`, `${CLAUDE_PLUGIN_ROOT}` expanded to the install path), `.mcp.json` (either `{mcpServers: {...}}` or the flat `{name: server}` map; any other shape is malformed input), `.claude-plugin/plugin.json` `hooks` and `mcpServers` (inline objects or a path inside the plugin), `skills/*/SKILL.md`, `agents/*.md`. An enabled plugin with no usable install entry is listed in `sources` as `skipped: not installed`.
+Plugins: `enabledPlugins` (merged across settings files, later file wins per key) entries set to `true`, resolved through `C/plugins/installed_plugins.json` (version 2: `plugins[name]` is a list of installs; the one whose `projectPath` is `P`, else the one with no `projectPath` at user scope). A plugin contributes `hooks/hooks.json` (same shape as settings `hooks`, `${CLAUDE_PLUGIN_ROOT}` expanded to the install path), `.mcp.json` (either `{mcpServers: {...}}` or the flat `{name: server}` map; any other shape is malformed input), `.claude-plugin/plugin.json` `hooks` and `mcpServers` (inline objects or a path inside the plugin), `skills/*/SKILL.md`, `agents/*.md`, and plugin.json `skills` / `agents` (a path or list of paths: a directory of skills, a single skill directory, a directory of agents, or one agent file). An enabled plugin with no usable install entry is listed in `sources` as `skipped: not installed`.
 
 MCP servers:
 - user: `C/.claude.json` top-level `mcpServers`, and `projects[P].mcpServers`. If `C` is `~/.claude`, the file is `~/.claude.json`.
@@ -57,12 +57,12 @@ CLAUDE.md files (memory), each one item:
 
 Skills: `C/skills/*/SKILL.md`, `P/.claude/skills/*/SKILL.md`, plugin skills. Only the frontmatter `name` and `description` are in context at start, so only they are counted (the string `name: description`). Values are read as YAML scalars: plain (continuation lines joined by a space), single or double quoted, block literal `|` and folded `>` with `-` / `+` chomping.
 Agents: `C/agents/*.md`, `P/.claude/agents/*.md`, plugin agents, counted the same way from frontmatter.
-A CLAUDE.md, SKILL.md or agent file reached by two paths (same realpath, for example through a symlink, or `$HOME/.claude` seen as both user and project) is counted once, at its first source in the order above; the others are listed `skipped: duplicate` with 0 tokens.
+A CLAUDE.md, SKILL.md or agent file reached by two paths as the same kind (same kind and realpath, for example through a symlink, or `$HOME/.claude` seen as both user and project) is counted once, at its first source in the order above; the others are listed `skipped: duplicate` with 0 tokens.
 A SKILL.md or agent file with no frontmatter or no `description` is listed with 0 tokens and `note: no description` (it is not loaded into the listing).
 
 ## 3. Measurement (run)
 
-Hooks run the way Claude Code runs them at startup: all matched SessionStart hooks start together.
+Hooks run the way Claude Code runs them at startup: all matched SessionStart hooks start together. Spawns yield to the event loop between them, so an exit is stamped when it happens, not after later spawns.
 - Command run with `/bin/sh -c <command>`, cwd `P`, env = current env plus `CLAUDE_PROJECT_DIR=P` and, for plugin hooks, `CLAUDE_PLUGIN_ROOT`.
 - stdin: one JSON line `{"session_id":"cc-startup-<pid>","transcript_path":"","cwd":P,"hook_event_name":"SessionStart","source":"startup"}`, then EOF.
 - Recorded per hook: start and end offsets from profile start (ms, `performance.now()`), exit code, signal, stdout bytes, stderr bytes, timed out (bool).
@@ -97,7 +97,7 @@ Cut list: two rankings, each descending, ties broken by id ascending.
 
 What-if (`--what-if N`): the top N of each ranking are removed and totals recomputed from the rest (wall = max end of what remains; token sums less the removed). No process is rerun. The HTML shows the before view and then the after view, each with its totals.
 
-Stdout (default): a header line with wall ms and total tokens, then the time and token rankings as numbered lines `N. <ms or tokens>  <kind>  <name>  <source>`, top 10 each, then the plugin ranking `N. <tokens>  <plugin>  <items> items  [<ms> ms]`, then, when any hook or server has `ran: false`, a `Failed (not in the rankings):` block with one `  <kind>  <name>  <source>  <reason>` line each, then the HTML path.
+Stdout (default): a header line with wall ms and total tokens, then the time and token rankings as numbered lines `N. <ms or tokens>  <kind>  <name>  <source>`, top 10 each, then the plugin ranking `N. <tokens>  <plugin>  <items> items  [<ms> ms]`, then, when any hook or server has `ran: false`, a `Failed (not in the rankings):` block with one `  <kind>  <name>  <source>  <reason>` line each, then, when any ran item has a `note`, a `Notes:` block in the same form, then the HTML path.
 
 ## 6. Malformed input fails loudly
 
@@ -113,7 +113,7 @@ An unreadable file (permissions) is also exit 2. A malformed input never becomes
 
 Single file, no network, inline CSS and SVG.
 - Layout: HTML rows in fixed columns (kind, name, bar track, value), so labels never overlap bars; summary tiles for wall ms, context tokens, hooks ran and servers started.
-- Timeline: one row per hook and server, bar from start to end on a shared time scale; MCP bars split into spawn to initialize (lighter) and initialize to tools/list. Rows sorted by start, then longer first, then id. Remote and not-run rows carry their reason as text.
+- Timeline: one row per hook and server, bar from start to end on a shared time scale; MCP bars split into spawn to initialize (lighter) and initialize to tools/list. Rows sorted by start, then longer first, then id. Remote and not-run rows carry their reason as text; a failed row its reason, a ran row with a note its note.
 - Token bars: one row per kind (skill listing, CLAUDE.md, mcp schema, hook output, agent listing), a stacked bar of its items widest first, the kind total and item count as text.
 - What-if: a second view below the first, on the same scales; cut items stay as dashed, struck-through rows marked `cut`, and the tiles show the before value struck beside the after value.
 - Cut list: the three rankings, top 10 each.
