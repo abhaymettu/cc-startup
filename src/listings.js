@@ -6,12 +6,12 @@ export async function discoverListings({ configDir, cwd, plugins }) {
   const skillRoots = [
     { dir: path.join(configDir, 'skills'), source: 'user' },
     { dir: path.join(cwd, '.claude', 'skills'), source: 'project' },
-    ...plugins.map((plugin) => ({ dir: plugin.skillsDir, source: `plugin:${plugin.name}` })),
+    ...plugins.flatMap((plugin) => plugin.skillsDirs.map((dir) => ({ dir, source: `plugin:${plugin.name}` }))),
   ];
   const agentRoots = [
     { dir: path.join(configDir, 'agents'), source: 'user' },
     { dir: path.join(cwd, '.claude', 'agents'), source: 'project' },
-    ...plugins.map((plugin) => ({ dir: plugin.agentsDir, source: `plugin:${plugin.name}` })),
+    ...plugins.flatMap((plugin) => plugin.agentsDirs.map((dir) => ({ dir, source: `plugin:${plugin.name}` }))),
   ];
 
   for (const root of skillRoots) items.push(...await discoverSkills(root.dir, root.source));
@@ -20,6 +20,11 @@ export async function discoverListings({ configDir, cwd, plugins }) {
 }
 
 async function discoverSkills(root, source) {
+  // A path that is itself a skill directory holds SKILL.md directly.
+  const direct = await readTextFile(path.join(root, 'SKILL.md'), { allowNotFile: true });
+  if (typeof direct === 'string') {
+    return [listingItem({ kind: 'skill', source, fallbackName: path.basename(root), file: path.join(root, 'SKILL.md'), text: direct })];
+  }
   const entries = await readdirIfPresent(root);
   if (!entries) return [];
   const items = [];
@@ -40,6 +45,11 @@ async function discoverSkills(root, source) {
 }
 
 async function discoverAgents(root, source) {
+  if (root.endsWith('.md')) {
+    const text = await readTextFile(root, { allowNotFile: true });
+    if (typeof text !== 'string') return [];
+    return [listingItem({ kind: 'agent', source, fallbackName: path.basename(root, '.md'), file: root, text })];
+  }
   const entries = await readdirIfPresent(root);
   if (!entries) return [];
   const items = [];

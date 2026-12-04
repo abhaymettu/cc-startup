@@ -35,9 +35,9 @@ export async function discoverAll({ cwd, configDir, managedDir, home }) {
 
   // Claude Code runs an identical hook command once, and loads a file reached by two paths
   // (symlinks, or HOME's .claude seen as both user and project) once.
-  const [runnableHooks, duplicateHooks] = dedupe([...settings.hooks, ...pluginResult.hooks], (hook) => hook.command);
+  const [runnableHooks, duplicateHooks] = dedupe([...settings.hooks, ...pluginResult.hooks], (hook) => `${hook.pluginRoot || ''}\0${hook.command}`);
   const skippedHooks = [...settings.skippedHooks, ...pluginResult.skippedHooks, ...duplicateHooks];
-  const [files, duplicateFiles] = dedupe([...memory.items, ...listings.items], (item) => realPath(item.path));
+  const [files, duplicateFiles] = dedupe([...memory.items, ...listings.items], (item) => (item.path ? `${item.kind}\0${realPath(item.path)}` : undefined));
   const items = [
     ...files,
     ...duplicateFiles,

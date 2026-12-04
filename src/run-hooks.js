@@ -2,8 +2,15 @@ import { spawn } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { roundMs, trackChild } from './util.js';
 
-export function runHooks(hooks, { cwd, timeoutMs = null, profileStart }) {
-  return Promise.all(hooks.map((hook) => startHook(hook, { cwd, timeoutMs, profileStart })));
+// Spawning is synchronous; yielding between spawns lets an exit that already happened be stamped
+// now instead of after every later spawn (which inflated fast hooks beside many servers).
+export async function runHooks(hooks, { cwd, timeoutMs = null, profileStart }) {
+  const runs = [];
+  for (const hook of hooks) {
+    runs.push(startHook(hook, { cwd, timeoutMs, profileStart }));
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  return Promise.all(runs);
 }
 
 function startHook(hook, { cwd, timeoutMs, profileStart }) {

@@ -75,8 +75,16 @@ export async function loadPlugins({ configDir, enabledPlugins, cwd }) {
       sources.push({ kind: 'plugin-mcp', source, path: mcpPath, present: mcpFile.present });
       if (mcpFile.present) plugin.mcpFiles.push({ file: mcpPath, data: normalizeMcp(mcpFile.data, mcpPath) });
     }
-    plugin.skillsDir = path.join(installPath, 'skills');
-    plugin.agentsDir = path.join(installPath, 'agents');
+    // plugin.json `skills` / `agents` (a path or a list of paths) add to the default directories.
+    const manifestPaths = (key) => {
+      if (!manifest.present || manifest.data[key] === undefined) return [];
+      const value = manifest.data[key];
+      const list = Array.isArray(value) ? value : [value];
+      if (!list.every((entry) => typeof entry === 'string')) malformed(manifestPath, `${key} is neither a path nor a list of paths`);
+      return list.map((entry) => resolveInPlugin(entry, installPath));
+    };
+    plugin.skillsDirs = [...new Set([path.join(installPath, 'skills'), ...manifestPaths('skills')])];
+    plugin.agentsDirs = [...new Set([path.join(installPath, 'agents'), ...manifestPaths('agents')])];
     plugins.push(plugin);
   }
 
