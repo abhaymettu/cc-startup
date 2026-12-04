@@ -176,7 +176,7 @@ ${tokenRows(items, scaleTokens, ghosts)}
 
 function timelineRows(items, scaleMs, ghosts) {
   const rows = items
-    .filter((item) => (item.kind === 'hook' || item.kind === 'mcp') && item.skipped !== 'duplicate' && item.skipped !== 'not measured: remote')
+    .filter((item) => (item.kind === 'hook' || item.kind === 'mcp') && !item.skipped)
     .sort((a, b) => startOrder(a) - startOrder(b) || duration(b) - duration(a) || String(a.id).localeCompare(String(b.id)));
   if (rows.length === 0 && !items.some((item) => item.skipped === 'not measured: remote')) return '<p class="note">no hooks or servers</p>';
   const pct = (ms) => `${Math.max(0, Math.min(100, (ms / scaleMs) * 100)).toFixed(2)}%`;
