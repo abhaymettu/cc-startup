@@ -443,3 +443,19 @@ test('C47 R4 S3 a server-initiated request does not break the handshake', async 
   assert.equal(server.ran, true, server.reason);
   assert.equal(server.tools, 1, server.note);
 });
+
+test('C96 V1 YAML scalars parse to the exact strings YAML defines', async () => {
+  const { parseFrontmatter } = await import('../src/listings.js');
+  const desc = (yaml) => parseFrontmatter(`---\nname: x\ndescription: ${yaml}---\nbody\n`).description;
+  assert.equal(desc('|+\n  a\n\n\n'), 'a\n\n\n');
+  assert.equal(desc('|\n  a\n\n\n'), 'a\n');
+  assert.equal(desc('|-\n  a\n  b\n\n'), 'a\nb');
+  assert.equal(desc(">\n  a\n  b\n\n  c\n    more\n  d\n"), 'a b\nc\n  more\nd\n');
+  assert.equal(desc(">+\n  a\n\n"), 'a\n\n');
+  assert.equal(desc("'it''s here'\n"), "it's here");
+  assert.equal(desc('"a\\nb \\"q\\" \\\\ \\tz"\n'), 'a\nb "q" \\ \tz');
+  assert.equal(desc('"quoted" # trailing\n'), 'quoted');
+  assert.equal(desc('plain words # a comment\n'), 'plain words');
+  assert.equal(desc('plain#hash stays\n'), 'plain#hash stays');
+  assert.equal(desc('first line\n  second line # c\n'), 'first line second line');
+});

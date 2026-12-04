@@ -93,6 +93,7 @@ export function parseFrontmatter(text) {
   if (!endMatch || endMatch.index === undefined) return {};
   const body = normalized.slice(4, 4 + endMatch.index);
   const lines = body.split('\n');
+  if (lines[lines.length - 1] === '') lines.pop();
   const result = {};
 
   for (let index = 0; index < lines.length; index += 1) {
@@ -110,37 +111,95 @@ export function parseFrontmatter(text) {
 }
 
 // The YAML scalar forms frontmatter uses: block literal and folded with chomping indicators,
-// plain multi-line, and single or double quoted on one line.
+// plain multi-line with trailing comments, and single or double quoted.
 function scalarValue(rawValue, continuation) {
   const block = rawValue.match(/^([|>])([+-]?)\d*(?:\s+#.*)?$/u);
-  if (block) {
-    const [, style, chomp] = block;
-    while (continuation.length > 0 && continuation[continuation.length - 1].trim() === '') continuation.pop();
-    const indent = Math.min(...continuation.filter((line) => line.trim()).map((line) => line.match(/^\s*/u)[0].length));
-    const body = continuation.map((line) => line.slice(Number.isFinite(indent) ? indent : 0));
-    let text;
-    if (style === '|') {
-      text = body.join('\n');
-    } else {
-      text = body.reduce((acc, line) => {
-        if (line === '') return `${acc}\n`;
-        if (acc === '' || acc.endsWith('\n')) return acc + line;
-        return `${acc} ${line}`;
-      }, '');
-    }
-    if (text === '') return '';
-    return chomp === '-' ? text : `${text}\n`;
+  if (block) return blockScalar(block[1], block[2], continuation);
+  if (rawValue.startsWith('"') || rawValue.startsWith("'")) {
+    return quoted([rawValue, ...continuation.map((line) => line.trim())].join(' ').trim());
   }
-  const lines = [rawValue, ...continuation.map((line) => line.trim())].filter((line) => line !== '');
-  return unquote(lines.join(' ').trim());
+  const lines = [rawValue, ...continuation.map((line) => line.trim())]
+    .map(stripComment)
+    .filter((line) => line !== '');
+  return lines.join(' ').trim();
 }
 
-function unquote(value) {
-  if (value.length >= 2) {
-    const first = value[0];
-    const last = value[value.length - 1];
-    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
-      return value.slice(1, -1);
+function stripComment(line) {
+  const match = line.match(/(^|\s)#/u);
+  return (match ? line.slice(0, match.index) : line).trim();
+}
+
+function blockScalar(style, chomp, continuation) {
+  const lines = [...continuation];
+  let trailing = 0;
+  while (lines.length > 0 && lines[lines.length - 1].trim() === '') {
+    lines.pop();
+    trailing += 1;
+  }
+  if (lines.length === 0) return '';
+  const indent = Math.min(...lines.filter((line) => line.trim()).map((line) => line.match(/^\s*/u)[0].length));
+  const body = lines.map((line) => (line.trim() === '' ? '' : line.slice(indent)));
+  let text;
+  if (style === '|') {
+    text = body.join('\n');
+  } else {
+    // Folding: a single break between two normal lines becomes a space; blank lines and
+    // breaks next to more-indented lines are kept.
+    text = '';
+    let blanks = 0;
+    let started = false;
+    let prevMore = false;
+    for (const line of body) {
+      if (line === '') {
+        blanks += 1;
+        continue;
+      }
+      const more = /^\s/u.test(line);
+      if (!started) text += '\n'.repeat(blanks);
+      else if (blanks > 0) text += '\n'.repeat(blanks + (more || prevMore ? 1 : 0));
+      else text += more || prevMore ? '\n' : ' ';
+      text += line;
+      started = true;
+      prevMore = more;
+      blanks = 0;
+    }
+  }
+  if (chomp === '-') return text;
+  if (chomp === '+') return `${text}\n${'\n'.repeat(trailing)}`;
+  return `${text}\n`;
+}
+
+const ESCAPES = { n: '\n', t: '\t', r: '\r', '0': '\0', '"': '"', '\\': '\\', '/': '/', ' ': ' ', b: '\b', f: '\f', e: '\x1b', a: '\x07', v: '\v', N: '\u0085', _: '\u00a0' };
+
+function quoted(value) {
+  const quote = value[0];
+  if (quote === "'") {
+    let out = '';
+    for (let i = 1; i < value.length; i += 1) {
+      if (value[i] !== "'") out += value[i];
+      else if (value[i + 1] === "'") {
+        out += "'";
+        i += 1;
+      } else return out;
+    }
+    return value;
+  }
+  let out = '';
+  for (let i = 1; i < value.length; i += 1) {
+    const ch = value[i];
+    if (ch === '"') return out;
+    if (ch !== '\\') {
+      out += ch;
+      continue;
+    }
+    const next = value[i + 1];
+    const hex = { x: 2, u: 4, U: 8 }[next];
+    if (hex && /^[0-9a-fA-F]+$/u.test(value.slice(i + 2, i + 2 + hex)) && value.slice(i + 2, i + 2 + hex).length === hex) {
+      out += String.fromCodePoint(parseInt(value.slice(i + 2, i + 2 + hex), 16));
+      i += 1 + hex;
+    } else {
+      out += ESCAPES[next] ?? next ?? '';
+      i += 1;
     }
   }
   return value;
