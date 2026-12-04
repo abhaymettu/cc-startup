@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { discoverListings } from './listings.js';
 import { discoverMemory } from './memory.js';
@@ -31,11 +32,14 @@ export async function discoverAll({ cwd, configDir, managedDir, home }) {
     plugins: pluginResult.plugins,
   });
 
-  const runnableHooks = [...settings.hooks, ...pluginResult.hooks];
-  const skippedHooks = [...settings.skippedHooks, ...pluginResult.skippedHooks];
+  // Claude Code runs an identical hook command once, and loads a file reached by two paths
+  // (symlinks, or HOME's .claude seen as both user and project) once.
+  const [runnableHooks, duplicateHooks] = dedupe([...settings.hooks, ...pluginResult.hooks], (hook) => hook.command);
+  const skippedHooks = [...settings.skippedHooks, ...pluginResult.skippedHooks, ...duplicateHooks];
+  const [files, duplicateFiles] = dedupe([...memory.items, ...listings.items], (item) => realPath(item.path));
   const items = [
-    ...memory.items,
-    ...listings.items,
+    ...files,
+    ...duplicateFiles,
     ...skippedHooks,
     ...mcp.skippedItems,
     ...runnableHooks,
@@ -53,6 +57,42 @@ export async function discoverAll({ cwd, configDir, managedDir, home }) {
       ...mcp.sources,
     ],
   };
+}
+
+function dedupe(list, keyOf) {
+  const seen = new Map();
+  const kept = [];
+  const dropped = [];
+  for (const item of list) {
+    const key = keyOf(item);
+    if (key === undefined || !seen.has(key)) {
+      if (key !== undefined) seen.set(key, item);
+      kept.push(item);
+      continue;
+    }
+    const first = seen.get(key);
+    dropped.push({
+      kind: item.kind,
+      source: item.source,
+      name: item.name,
+      ...(item.path ? { path: item.path } : {}),
+      ...(item.command ? { command: item.command } : {}),
+      skipped: 'duplicate',
+      note: `same as ${first.source} ${first.name}`,
+      bytes: 0,
+      tokens: 0,
+    });
+  }
+  return [kept, dropped];
+}
+
+function realPath(file) {
+  if (typeof file !== 'string') return undefined;
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return path.resolve(file);
+  }
 }
 
 async function discoverMcp({ cwd, configDir, home, settings, plugins }) {
