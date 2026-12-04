@@ -444,7 +444,7 @@ test('C47 R4 S3 a server-initiated request does not break the handshake', async 
   assert.equal(server.tools, 1, server.note);
 });
 
-test('C96 V1 YAML scalars parse to the exact strings YAML defines', async () => {
+test('C96 C106 V1 YAML scalars parse to the exact strings YAML defines', async () => {
   const { parseFrontmatter } = await import('../src/listings.js');
   const desc = (yaml) => parseFrontmatter(`---\nname: x\ndescription: ${yaml}---\nbody\n`).description;
   assert.equal(desc('|+\n  a\n\n\n'), 'a\n\n\n');
@@ -460,7 +460,7 @@ test('C96 V1 YAML scalars parse to the exact strings YAML defines', async () => 
   assert.equal(desc('first line\n  second line # c\n'), 'first line second line');
 });
 
-test('C86 C87 V2 token rows label their top items and show token-only cuts as ghosts', async () => {
+test('C86 C87 C104 C105 V2 token rows label their top items and show token-only cuts as ghosts', async () => {
   const root = await makeFixture({
     'config/CLAUDE.md': `${'big user memory words '.repeat(400)}\n`,
     'project/CLAUDE.md': 'small project memory\n',
@@ -487,7 +487,7 @@ test('C81 V3 a hook name skips redirect targets', async () => {
   assert.equal(hookLabel('cat < in.sh'), 'cat');
 });
 
-test('C22 V4 a plugin whose installPath does not exist is skipped as not installed', async () => {
+test('C22 C103 V4 a plugin whose installPath does not exist is skipped as not installed', async () => {
   const root = await makeFixture({
     'config/settings.json': { enabledPlugins: { gone: true } },
     'config/plugins/installed_plugins.json': { version: 2, plugins: { gone: [{ installPath: 'plugins/gone' }] } },
@@ -496,4 +496,16 @@ test('C22 V4 a plugin whose installPath does not exist is skipped as not install
   assert.equal(run.code, 0, run.stderr);
   const source = run.report.sources.find((item) => item.source === 'plugin:gone' && item.kind === 'plugin');
   assert.equal(source?.skipped, 'not installed');
+});
+
+test('C66 V5 all remote servers share one timeline row naming them', async () => {
+  const root = await makeFixture({});
+  await fs.writeFile(path.join(root, 'config', '.claude.json'), JSON.stringify({
+    mcpServers: { alpha: { type: 'http', url: 'https://a.invalid' }, beta: { type: 'sse', url: 'https://b.invalid' } },
+  }));
+  const run = await runCcStartup(root);
+  assert.equal(run.code, 0, run.stderr);
+  const before = run.html.slice(run.html.indexOf('id="view-before"'));
+  assert.equal((before.match(/<span class="name">2 remote<\/span>/g) || []).length, 1);
+  assert.match(before, /not measured: alpha, beta/);
 });
