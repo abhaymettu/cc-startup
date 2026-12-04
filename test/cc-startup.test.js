@@ -5,6 +5,7 @@ import { before, test } from 'node:test';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { renderHtml } from '../src/html.js';
+import { formatCutList } from '../src/report.js';
 import { countTokens } from '@anthropic-ai/tokenizer';
 import { countTokens as reusedCountTokens } from '../src/tokens.js';
 import { hookLabel } from '../src/settings.js';
@@ -1056,7 +1057,7 @@ test('C66 C67 S7 HTML splits MCP phases and stacks token segments widest first',
   }
 });
 
-test('C59 S5 stdout prints exactly ten lines for time and token rankings', async () => {
+test('C59 S5 stdout prints exactly ten lines for every ranking', async () => {
   const copy = await copyFixture('mutants');
   const hooks = Array.from({ length: 12 }, (_, index) => ({
     type: 'command',
@@ -1074,6 +1075,29 @@ test('C59 S5 stdout prints exactly ten lines for time and token rankings', async
   assert.equal(tokenLines.length, 10, `token ranking lines: ${tokenLines.length}`);
   assert.deepEqual(timeLines.map((line) => Number(line.match(/^(\d+)\./u)[1])), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   assert.deepEqual(tokenLines.map((line) => Number(line.match(/^(\d+)\./u)[1])), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+  const manyCuts = Array.from({ length: 12 }, (_, index) => ({
+    id: `hook:user:stdout cut ${index}`,
+    kind: 'hook',
+    name: `stdout cut ${index}`,
+    source: 'user',
+    ms: 12 - index,
+    tokens: 12 - index,
+  }));
+  const pluginCuts = Array.from({ length: 12 }, (_, index) => ({
+    source: `plugin:stdout-${index}`,
+    tokens: 12 - index,
+    items: 1,
+    ms: 12 - index,
+  }));
+  const syntheticStdout = formatCutList({
+    totals: { wallMs: 1, tokens: 1 },
+    cuts: { time: manyCuts, token: manyCuts, plugin: pluginCuts },
+  }, '/tmp/cc-startup.html');
+  const pluginLines = numberedCutLines(syntheticStdout, 'Plugin cuts (approximate tokens, longest hook or server ms):', 'HTML:');
+  assert.equal(numberedCutLines(syntheticStdout, 'Time cuts (ms):', 'Token cuts (approximate tokens):').length, 10);
+  assert.equal(numberedCutLines(syntheticStdout, 'Token cuts (approximate tokens):', 'Plugin cuts (approximate tokens, longest hook or server ms):').length, 10);
+  assert.equal(pluginLines.length, 10);
 });
 
 test('C23 C6 C16 S1 config and managed paths honor explicit platform home and fallback', async () => {
