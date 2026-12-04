@@ -6,7 +6,7 @@
         "./mcp-server.js"
       ],
       "env": {
-        "INITIALIZE_DELAY_MS": "${CC_STARTUP_TEST_SERVER_DELAY:-400}"
+        "INITIALIZE_DELAY_MS": "${CC_STARTUP_TEST_SERVER_DELAY:-1000}"
       }
     },
     "shadowed-remote": {

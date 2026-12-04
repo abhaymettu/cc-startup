@@ -578,9 +578,9 @@ test('C70 C71 C72 C73 S9 package metadata matches the distribution contract', as
 
 test('C75 S10 timing order ranks measured durations within stated windows', () => {
   const expected = [
-    ['slow hook', 600],
-    ['fixture-tools', 400],
-    ['mid hook', 300],
+    ['slow hook', 2000],
+    ['fixture-tools', 1000],
+    ['mid hook', 400],
     ['fast hook', 100],
   ];
   const top = basicRun.report.cuts.time.slice(0, 4);

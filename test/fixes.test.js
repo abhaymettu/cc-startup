@@ -583,7 +583,8 @@ test('C21 V12 plugin.json agents may name a single file, and a non-path value ex
 
 test('C86 C87 C104 C105 V13 token rows show 3 names then +N more, cut counts, and after-view ran counts', async () => {
   const files = { 'config/CLAUDE.md': `${'big memory '.repeat(500)}\n` };
-  for (const n of ['s1', 's2', 's3', 's4', 's5']) files[`config/skills/${n}/SKILL.md`] = `---\nname: ${n}\ndescription: skill ${n}\n---\n`;
+  // Distinct sizes: s5 largest, s1 smallest, so the top 3 are s5, s4, s3 in that order.
+  ['s1', 's2', 's3', 's4', 's5'].forEach((n, i) => { files[`config/skills/${n}/SKILL.md`] = `---\nname: ${n}\ndescription: ${'word '.repeat((i + 1) * 10)}\n---\n`; });
   const root = await makeFixture(files);
   await fs.writeFile(path.join(root, 'config', 'settings.json'), JSON.stringify(hooksSettings('sleep 0.3', 'true')));
   const run = await runCcStartup(root, { args: ['--what-if', '1'] });
@@ -591,9 +592,9 @@ test('C86 C87 C104 C105 V13 token rows show 3 names then +N more, cut counts, an
   const before = run.html.slice(run.html.indexOf('id="view-before"'), run.html.indexOf('id="view-after"'));
   const after = run.html.slice(run.html.indexOf('id="view-after"'));
   const skillLine = before.match(/<span class="items">([^<]*s[1-5] [^<]*)<\/span>/u)[1];
-  assert.equal((skillLine.match(/\bs[1-5] \d/gu) || []).length, 3, skillLine);
+  assert.deepEqual(skillLine.match(/\bs[1-5](?= \d)/gu), ['s5', 's4', 's3'], skillLine);
   assert.match(skillLine, /\+2 more$/u);
-  assert.match(after, /1 cut<\/span>/u);
+  assert.match(after, />0 items, 1 cut<\/span>/u);
   // The sleep hook is the top time cut, so the after view counts one hook ran, the before view two.
   assert.match(before, /<b>2 \/ 0<\/b>/u);
   assert.match(after, /<b>1 \/ 0<\/b>/u);
@@ -618,4 +619,26 @@ test('C81 V15 hook labels: clobber redirects, digits glued to a word, inline int
   assert.equal(hookLabel('foo2>err.sh'), 'foo2');
   assert.equal(hookLabel("node -e 'TOKEN=abc123 run()'"), 'node');
   assert.equal(hookLabel('python3 -c "print(1)"'), 'python3');
+});
+
+test('C81 C101 V16 hook labels lex shell quoting, so quoted code and values never become a name', async () => {
+  const { hookLabel } = await import('../src/settings.js');
+  const cases = [
+    ["node -e 'console.log('\\''skliveABCXY'\\'')'", 'node'],
+    ["KEY='secret words here' ./run-me.sh", 'run-me.sh'],
+    ["API_TOKEN=\"a b c\" tool --flag", 'tool'],
+    ["bash -c 'tool __internal start'", 'tool'],
+    ["python3 -c \"import os; print('SECRETX')\" && notify", 'notify'],
+    ['echo "quoted words" 2>&1 | cat', 'echo'],
+  ];
+  for (const [command, label] of cases) assert.equal(hookLabel(command), label, command);
+  for (const [command] of cases) assert.ok(!/skliveABCXY|secret|SECRETX/u.test(hookLabel(command)), command);
+});
+
+test('C96 C106 V17 YAML block indentation indicators keep the extra indent', async () => {
+  const { parseFrontmatter } = await import('../src/listings.js');
+  const desc = (yaml) => parseFrontmatter(`---\nname: x\ndescription: ${yaml}---\n`).description;
+  assert.equal(desc('|2\n    foo\n'), '  foo\n');
+  assert.equal(desc('|1+\n  foo\n\n'), ' foo\n\n');
+  assert.equal(desc('>-2\n    a\n   b\n'), '  a\n b');
 });

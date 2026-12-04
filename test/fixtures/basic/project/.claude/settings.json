@@ -14,7 +14,7 @@
           {
             "type": "command",
             "name": "slow hook",
-            "command": "./hooks/sleep-hook.sh slow 0.6",
+            "command": "./hooks/sleep-hook.sh slow 2.0",
             "timeout": 5
           }
         ]
