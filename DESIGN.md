@@ -19,7 +19,8 @@ npx cc-startup [--cwd DIR] [--config-dir DIR] [--out DIR] [--what-if N] [--no-ru
 - `--timeout-ms`: per hook and per server. Default: the hook's own `timeout` (seconds, Claude Code's field) else 60000 for hooks; 30000 for servers.
 - `--json`: print the JSON report to stdout instead of the cut list.
 
-Exit codes: 0 report written; 2 malformed input (section 6); 1 internal error.
+Exit codes: 0 report written; 2 malformed input (section 6); 1 internal error; 130, 143 or 129 on SIGINT, SIGTERM or SIGHUP, after killing the process group of every hook and server still running.
+`--cwd` must be an existing directory and `--timeout-ms` a positive number, else exit 2.
 
 ## 2. Discovery (static)
 
@@ -38,7 +39,7 @@ SessionStart hooks: entries under `hooks.SessionStart[]` whose `matcher` is abse
 A hook's `name` is its own `name` field if set, else a short label: the basename of the first word that ends in a script extension (`.py`, `.sh`, `.js`, `.mjs`, `.ts`, `.rb`, ...), else the basename of the first word that is not a shell, interpreter or wrapper (`sh`, `bash`, `env`, `python3`, `node`, `npx`, ...), redirects, flags and `KEY=value` words skipped. The full command stays in `command`.
 An identical command reached twice (two settings files, or user and project being the same file) runs once, as Claude Code does; the later one is listed `skipped: duplicate`.
 
-Plugins: `enabledPlugins` (merged across settings files, later file wins per key) entries set to `true`, resolved through `C/plugins/installed_plugins.json` (version 2: `plugins[name][0].installPath`). A plugin contributes `hooks/hooks.json` (same shape as settings `hooks`, `${CLAUDE_PLUGIN_ROOT}` expanded to the install path), `.mcp.json`, `skills/*/SKILL.md`, `agents/*.md`. An enabled plugin with no install entry is listed as `skipped: not installed`.
+Plugins: `enabledPlugins` (merged across settings files, later file wins per key) entries set to `true`, resolved through `C/plugins/installed_plugins.json` (version 2: `plugins[name]` is a list of installs; the one whose `projectPath` is `P`, else the one with no `projectPath` at user scope). A plugin contributes `hooks/hooks.json` (same shape as settings `hooks`, `${CLAUDE_PLUGIN_ROOT}` expanded to the install path), `.mcp.json` (either `{mcpServers: {...}}` or the flat `{name: server}` map; any other shape is malformed input), `.claude-plugin/plugin.json` `hooks` and `mcpServers` (inline objects or a path inside the plugin), `skills/*/SKILL.md`, `agents/*.md`. An enabled plugin with no usable install entry is listed in `sources` as `skipped: not installed`.
 
 MCP servers:
 - user: `C/.claude.json` top-level `mcpServers`, and `projects[P].mcpServers`. If `C` is `~/.claude`, the file is `~/.claude.json`.
@@ -52,9 +53,9 @@ CLAUDE.md files (memory), each one item:
 - managed: `/etc/claude-code/CLAUDE.md` or `/Library/Application Support/ClaudeCode/CLAUDE.md` (same override env)
 - user: `C/CLAUDE.md`
 - project: every `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` from `P` up to the filesystem root (stopping at `$HOME`'s parent)
-- `@path` imports in those files (not inside code spans or fenced blocks), resolved relative to the importing file, `~` expanded, depth limit 5, each imported file counted once as its own item with `importedBy`.
+- `@path` imports in those files (not inside code spans or fenced blocks), resolved relative to the importing file, `~` expanded, depth limit 5, each imported file counted once as its own item with `importedBy`. An import that does not exist is listed `skipped: not found`; one that is a directory is listed `skipped: not a file`; neither stops the run.
 
-Skills: `C/skills/*/SKILL.md`, `P/.claude/skills/*/SKILL.md`, plugin skills. Only the frontmatter `name` and `description` are in context at start, so only they are counted (the string `name: description`).
+Skills: `C/skills/*/SKILL.md`, `P/.claude/skills/*/SKILL.md`, plugin skills. Only the frontmatter `name` and `description` are in context at start, so only they are counted (the string `name: description`). Values are read as YAML scalars: plain (continuation lines joined by a space), single or double quoted, block literal `|` and folded `>` with `-` / `+` chomping.
 Agents: `C/agents/*.md`, `P/.claude/agents/*.md`, plugin agents, counted the same way from frontmatter.
 A CLAUDE.md, SKILL.md or agent file reached by two paths (same realpath, for example through a symlink, or `$HOME/.claude` seen as both user and project) is counted once, at its first source in the order above; the others are listed `skipped: duplicate` with 0 tokens.
 A SKILL.md or agent file with no frontmatter or no `description` is listed with 0 tokens and `note: no description` (it is not loaded into the listing).
@@ -65,13 +66,15 @@ Hooks run the way Claude Code runs them at startup: all matched SessionStart hoo
 - Command run with `/bin/sh -c <command>`, cwd `P`, env = current env plus `CLAUDE_PROJECT_DIR=P` and, for plugin hooks, `CLAUDE_PLUGIN_ROOT`.
 - stdin: one JSON line `{"session_id":"cc-startup-<pid>","transcript_path":"","cwd":P,"hook_event_name":"SessionStart","source":"startup"}`, then EOF.
 - Recorded per hook: start and end offsets from profile start (ms, `performance.now()`), exit code, signal, stdout bytes, stderr bytes, timed out (bool).
+- A hook ends when its shell exits. Output is read for up to 100 ms more, so a process the hook put in the background (holding stdout open) neither stretches the time nor is killed; only a hook that times out has its process group killed.
 - A hook is `ran: true` only when the shell spawned it and it exited by itself (not killed by timeout) with an exit code other than 126 or 127. Otherwise `ran: false` with the reason (`spawn error`, `exit 127: command not found`, `exit 126`, `timeout`). A hook with `ran: false` still shows its time, drawn hatched and labelled with the reason, and is never ranked as a time cut.
 - Context tokens of a hook: its stdout as Claude Code injects it: when stdout parses as JSON with `hookSpecificOutput.additionalContext` (string), that string; otherwise the whole stdout when exit code is 0; otherwise 0.
 
 stdio MCP servers start together with the hooks (Claude Code connects in parallel).
 - Spawn `command` + `args` with merged `env`, cwd `P`. Send JSON-RPC `initialize` (protocolVersion `2025-06-18`, clientInfo `{name:"cc-startup",version}`, empty capabilities), wait for its result, send `notifications/initialized`, then `tools/list` (following `nextCursor` until absent).
 - Recorded: spawn offset, initialize-result offset, tools/list-complete offset, tool count. Then the child is killed (SIGTERM, SIGKILL after 2 s).
-- A server is `ran: true` only when `initialize` returned a result. Spawn failure, exit before result, non-JSON-RPC output, error response or timeout give `ran: false` with the reason and stderr's last 500 bytes.
+- A server is `ran: true` exactly when `initialize` returned a result. Spawn failure, exit before that result, non-JSON-RPC output, an error response or a timeout before it give `ran: false` with the reason and stderr's last 500 bytes. Blank stdout lines are ignored.
+- `tools/list` is sent only when the initialize result declares a `tools` capability; otherwise the server has 0 tools and ends at initialize. A failure after initialize (error response, exit, timeout during `tools/list`) keeps `ran: true`, counts the tools listed so far, and is recorded as `note`.
 - Schema tokens: for each tool, the JSON string of `{name, description, input_schema}` (input_schema = `inputSchema`), tokens summed per server.
 
 `--no-run` skips this section entirely.
@@ -92,13 +95,13 @@ Cut list: two rankings, each descending, ties broken by id ascending.
 - Token cuts: items with `tokens > 0`, by tokens.
 - Plugin cuts: one entry per `plugin:<name>` source with any counted item: summed tokens, item count, and the longest ran hook or server duration; by tokens, then ms, then name. A plugin is the unit a user can switch off.
 
-What-if (`--what-if N`): the top N of each ranking are removed and totals recomputed from the rest (wall = max end of what remains; token sums less the removed). No process is rerun. The HTML shows before and after side by side with both totals.
+What-if (`--what-if N`): the top N of each ranking are removed and totals recomputed from the rest (wall = max end of what remains; token sums less the removed). No process is rerun. The HTML shows the before view and then the after view, each with its totals.
 
-Stdout (default): a header line with wall ms and total tokens, then the time and token rankings as numbered lines `N. <ms or tokens>  <kind>  <name>  <source>`, top 10 each, then the plugin ranking `N. <tokens>  <plugin>  <items> items  [<ms> ms]`, then the HTML path.
+Stdout (default): a header line with wall ms and total tokens, then the time and token rankings as numbered lines `N. <ms or tokens>  <kind>  <name>  <source>`, top 10 each, then the plugin ranking `N. <tokens>  <plugin>  <items> items  [<ms> ms]`, then, when any hook or server has `ran: false`, a `Failed (not in the rankings):` block with one `  <kind>  <name>  <source>  <reason>` line each, then the HTML path.
 
 ## 6. Malformed input fails loudly
 
-Exit 2 with one line on stderr naming the file and the problem, and no report written, when:
+Exit 2 with one line on stderr naming the file and the problem, no report written, and any `cc-startup.json` / `cc-startup.html` already in `--out` removed, when:
 - a settings file, `.claude.json`, `.mcp.json`, `installed_plugins.json` or plugin `hooks.json` exists but is not valid JSON, or its top level is not an object;
 - `hooks` is present and not an object, `hooks.SessionStart` is present and not an array, an entry's `hooks` is not an array, or a command hook has no string `command`;
 - `mcpServers` is not an object, or a stdio server has no string `command`;
@@ -112,12 +115,12 @@ Single file, no network, inline CSS and SVG.
 - Layout: HTML rows in fixed columns (kind, name, bar track, value), so labels never overlap bars; summary tiles for wall ms, context tokens, hooks ran and servers started.
 - Timeline: one row per hook and server, bar from start to end on a shared time scale; MCP bars split into spawn to initialize (lighter) and initialize to tools/list. Rows sorted by start, then longer first, then id. Remote and not-run rows carry their reason as text.
 - Token bars: one row per kind (skill listing, CLAUDE.md, mcp schema, hook output, agent listing), a stacked bar of its items widest first, the kind total and item count as text.
-- What-if: a second view on the same scales; cut items stay as dashed, struck-through rows marked `cut`, and the tiles show the before value struck beside the after value.
+- What-if: a second view below the first, on the same scales; cut items stay as dashed, struck-through rows marked `cut`, and the tiles show the before value struck beside the after value.
 - Cut list: the three rankings, top 10 each.
 - A URL hash picks a view and theme for screenshots: `#before`, `#after`, plus `,light` or `,dark`. The cwd is shown with `$HOME` as `~`.
 - Colours: Okabe-Ito (hooks `#E69F00`, mcp `#56B4E9`, memory `#009E73`, skill `#CC79A7`, agent `#0072B2`, hook output `#D55E00`), and every bar carries a text label with name and value; failed runs are hatched with the reason in text. Light and dark via `prefers-color-scheme`.
 - Approximate-token note and tokenizer name in the footer.
-- All names and paths are HTML-escaped.
+- All names and paths are HTML-escaped. The HTML shows hook names, never full hook commands (a command can carry an inline secret); the full command is only in the JSON.
 
 ## 8. Read-only
 
