@@ -1,2 +1,3 @@
 node_modules/
 cc-startup-report/
+!test/fixtures/**/.claude/settings.local.json
