@@ -176,9 +176,9 @@ ${tokenRows(items, scaleTokens, ghosts)}
 
 function timelineRows(items, scaleMs, ghosts) {
   const rows = items
-    .filter((item) => (item.kind === 'hook' || item.kind === 'mcp') && item.skipped !== 'duplicate')
+    .filter((item) => (item.kind === 'hook' || item.kind === 'mcp') && item.skipped !== 'duplicate' && item.skipped !== 'not measured: remote')
     .sort((a, b) => startOrder(a) - startOrder(b) || duration(b) - duration(a) || String(a.id).localeCompare(String(b.id)));
-  if (rows.length === 0) return '<p class="note">no hooks or servers</p>';
+  if (rows.length === 0 && !items.some((item) => item.skipped === 'not measured: remote')) return '<p class="note">no hooks or servers</p>';
   const pct = (ms) => `${Math.max(0, Math.min(100, (ms / scaleMs) * 100)).toFixed(2)}%`;
   const out = rows.map((item) => {
     const ghost = ghosts.has(item.id);
@@ -200,6 +200,10 @@ function timelineRows(items, scaleMs, ghosts) {
     }
     return `${head}<span class="track">${bars}</span><span class="value">${escapeHtml(ms)}${why}</span></div>`;
   });
+  const remote = items.filter((item) => item.kind === 'mcp' && item.skipped === 'not measured: remote');
+  if (remote.length > 0) {
+    out.push(`<div class="row"><span class="kind">mcp</span><span class="name">${remote.length} remote</span><span class="note">not measured: ${escapeHtml(remote.map((item) => item.name).join(', '))}</span><span></span></div>`);
+  }
   return `<div class="rows" role="img" aria-label="Startup wall time flame chart">\n${out.join('\n')}\n</div>`;
 }
 
