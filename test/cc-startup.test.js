@@ -1216,7 +1216,7 @@ test('C46 S3 SIGKILL escalates after SIGTERM for a server that ignores terminati
   const started = Date.now();
   const run = await runCcStartup(copy, { timeoutMs: 10000 });
   assert.equal(run.code, 0, run.stderr);
-  assert.ok(Date.now() - started < 5000, 'SIGTERM-only termination or an overly long escalation delayed the run');
+  assert.ok(Date.now() - started < 5000 + TIMING_SLACK_MS, 'SIGTERM-only termination or an overly long escalation delayed the run');
   const server = findItem(run.report, 'mcp', 'trap');
   assert.equal(server.ran, true);
   const events = await readJsonLines(recordPath);

@@ -679,3 +679,21 @@ test('C96 C106 V20 YAML whitespace-only lines deeper than the block indent are c
   assert.equal(desc('|+1\n a\n   \n'), 'a\n  \n');
   assert.equal(desc('>1\n a\n   \n b\n'), 'a\n  \nb\n');
 });
+
+test('C81 C101 V21 line continuations, comments, wrapper flag values and durations never become a name', async () => {
+  const { hookLabel } = await import('../src/settings.js');
+  const cases = [
+    ["FOO=1 \\\nnode -e 'process.exit(0)' skliveABCXY", 'node'],
+    ['"a\\\nb" && check.py', 'check.py'],
+    ["# warm cache\nnode -e 'x'", 'node'],
+    ['run.sh # skliveABCXY', 'run.sh'],
+    ['bash -e ./deploy.sh', 'deploy.sh'],
+    ['env -u skliveCCCCC true', 'true'],
+    ['exec -a skliveCCCCC worker', 'worker'],
+    ['timeout -k 5s 10s warm', 'warm'],
+    ['timeout 5s warm', 'warm'],
+    ['uv run --with skliveCCCCC tool', 'tool'],
+  ];
+  for (const [command, label] of cases) assert.equal(hookLabel(command), label, command);
+  for (const [command] of cases) assert.ok(!/sklive/u.test(hookLabel(command)), command);
+});

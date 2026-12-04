@@ -159,6 +159,18 @@ const WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'env', 'exec', 'command',
 const INTERPRETERS = /^(?:node|deno|bun|python[0-9.]*|ruby|perl|php)$/u;
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash']);
 const SAFE_LABEL = /^[\w.@+-]{1,80}$/u;
+// Numbers and `timeout` durations (`5`, `5s`, `0.5m`) are arguments, never names.
+const DURATION = /^\d+(?:\.\d+)?[smhd]?$/u;
+const WRAPPER_VALUE_FLAGS = {
+  env: new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string']),
+  exec: new Set(['-a']),
+  timeout: new Set(['-k', '--kill-after', '-s', '--signal']),
+  nice: new Set(['-n', '--adjustment']),
+  uv: new Set(['--with', '--python', '-p', '--from', '--directory', '--project']),
+  uvx: new Set(['--with', '--python', '-p', '--from']),
+  run: new Set(['--with', '--python', '-p', '--from', '--directory', '--project']),
+  npx: new Set(['-p', '--package']),
+};
 
 // Split a command the way sh does for words: quotes and backslashes group, and `; & | ( ) < >`
 // are operators. Expansions are left as text.
@@ -176,12 +188,24 @@ export function shellWords(command) {
     } else if (ch === '"') {
       word = word ?? '';
       for (i += 1; i < text.length && text[i] !== '"'; i += 1) {
-        if (text[i] === '\\' && i + 1 < text.length && '"\\$`\n'.includes(text[i + 1])) i += 1;
+        if (text[i] === '\\' && text[i + 1] === '\n') {
+          i += 1;
+          continue;
+        }
+        if (text[i] === '\\' && i + 1 < text.length && '"\\$`'.includes(text[i + 1])) i += 1;
         word += text[i];
       }
     } else if (ch === '\\') {
-      word = (word ?? '') + (text[i + 1] ?? '');
+      // A backslash-newline is a line continuation: sh deletes both.
+      if (text[i + 1] !== '\n') word = (word ?? '') + (text[i + 1] ?? '');
       i += 1;
+    } else if (ch === '#' && word === null) {
+      // A comment runs to the end of the line.
+      while (i + 1 < text.length && text[i + 1] !== '\n') i += 1;
+    } else if (ch === '\n') {
+      if (word !== null) tokens.push({ word });
+      word = null;
+      tokens.push({ op: ';' });
     } else if (/\s/u.test(ch)) {
       if (word !== null) tokens.push({ word });
       word = null;
@@ -229,16 +253,21 @@ export function hookLabel(command, depth = 0) {
     // After an interpreter, only a script file can name the hook: inline code, module names and
     // flag arguments (`-W ignore`, `-pe '...'`) are skipped.
     if (lastInterpreter && !word.startsWith('-') && !SCRIPT_EXT.test(word)) continue;
-    if (/^(?:-e|-c|-p|-r|--eval|--print)$/u.test(word) && prevBase && SHELLS.has(prevBase)) {
+    // A wrapper flag that takes a value (`env -u NAME`, `timeout -k 5s`): the value is never a name.
+    if (prevBase && WRAPPER_VALUE_FLAGS[prevBase]?.has(word.split('=')[0]) && !word.includes('=')) {
+      i += 1;
+      continue;
+    }
+    if (word === '-c' && prevBase && SHELLS.has(prevBase)) {
       const code = tokens[i + 1];
       if (code && code.word !== undefined) {
-        if (word === '-c' && depth < 2) inner.push(hookLabel(code.word, depth + 1));
-        if (word === '-c') shellArgs = true;
+        if (depth < 2) inner.push(hookLabel(code.word, depth + 1));
+        shellArgs = true;
         i += 1;
       }
       continue;
     }
-    if (word === '' || word.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/u.test(word) || /^\d+$/u.test(word)) continue;
+    if (word === '' || word.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/u.test(word) || DURATION.test(word)) continue;
     words.push(word);
     if (INTERPRETERS.test(base(word))) lastInterpreter = true;
     else if (SCRIPT_EXT.test(word)) lastInterpreter = false;
