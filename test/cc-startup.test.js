@@ -206,6 +206,13 @@ test('S2 enabled plugins contribute hooks MCP servers skills and agents', async 
   assert.ok(run.report.sources.some((source) => (
     source.kind === 'plugin' && source.name === 'missing-plugin' && source.skipped === 'not installed'
   )));
+  const pluginItems = run.report.items.filter((item) => item.source === 'plugin:fixture-plugin' && !item.skipped);
+  const rollup = run.report.cuts.plugin.find((entry) => entry.source === 'plugin:fixture-plugin');
+  assert.ok(pluginItems.length >= 3, 'vacuous-truth guard: the plugin contributed items');
+  assert.equal(rollup.items, pluginItems.length);
+  assert.equal(rollup.tokens, pluginItems.reduce((sum, item) => sum + item.tokens, 0));
+  assert.equal(rollup.ms, Math.round((hook.endMs - hook.startMs) * 10) / 10);
+  assert.match(run.stdout, /Plugin cuts/u);
 });
 
 test('S3 hooks receive startup stdin project cwd and parallel starts', async () => {

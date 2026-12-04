@@ -91,7 +91,21 @@ export function computeCuts(items) {
       tokens: item.tokens,
     }));
 
-  return { time, token };
+  // A plugin is the unit you can actually switch off: its skills, agents, hooks and servers go together.
+  const byPlugin = new Map();
+  for (const item of items) {
+    if (!String(item.source).startsWith('plugin:') || item.skipped) continue;
+    const entry = byPlugin.get(item.source) || { source: item.source, tokens: 0, items: 0, ms: 0 };
+    entry.tokens += numberOrZero(item.tokens);
+    entry.items += 1;
+    if (item.ran === true && typeof item.endMs === 'number') entry.ms = Math.max(entry.ms, roundMs(item.endMs - item.startMs));
+    byPlugin.set(item.source, entry);
+  }
+  const plugin = [...byPlugin.values()]
+    .filter((entry) => entry.tokens > 0 || entry.ms > 0)
+    .sort((a, b) => b.tokens - a.tokens || b.ms - a.ms || a.source.localeCompare(b.source));
+
+  return { time, token, plugin };
 }
 
 export function computeWhatIf(items, cuts, n, noRun = false) {
@@ -123,6 +137,8 @@ export function formatCutList(report, htmlPath) {
     ...cutLines(report.cuts.time, (cut) => String(cut.ms)),
     'Token cuts (approximate tokens):',
     ...cutLines(report.cuts.token, (cut) => String(cut.tokens)),
+    'Plugin cuts (approximate tokens, longest hook or server ms):',
+    ...pluginLines(report.cuts.plugin || []),
     `HTML: ${htmlPath}`,
   ];
   return `${lines.join('\n')}\n`;
@@ -132,6 +148,13 @@ function cutLines(cuts, value) {
   if (cuts.length === 0) return ['  none'];
   return cuts.slice(0, 10).map((cut, index) => (
     `${index + 1}. ${value(cut)}  ${cut.kind}  ${cut.name}  ${cut.source}`
+  ));
+}
+
+function pluginLines(entries) {
+  if (entries.length === 0) return ['  none'];
+  return entries.slice(0, 10).map((entry, index) => (
+    `${index + 1}. ${entry.tokens}  ${entry.source.slice('plugin:'.length)}  ${entry.items} items${entry.ms ? `  ${entry.ms} ms` : ''}`
   ));
 }
 
