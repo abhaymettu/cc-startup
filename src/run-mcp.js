@@ -2,13 +2,13 @@ import { spawn } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { roundMs, trackChild } from './util.js';
 
-export function runMcpServers(servers, { cwd, timeoutMs = null, profileStart, version }) {
-  return Promise.all(servers.map((server) => startServer(server, {
-    cwd,
-    timeoutMs,
-    profileStart,
-    version,
-  })));
+export async function runMcpServers(servers, { cwd, timeoutMs = null, profileStart, version }) {
+  const runs = [];
+  for (const server of servers) {
+    runs.push(startServer(server, { cwd, timeoutMs, profileStart, version }));
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  return Promise.all(runs);
 }
 
 function startServer(server, { cwd, timeoutMs, profileStart, version }) {

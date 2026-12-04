@@ -190,7 +190,8 @@ function timelineRows(items, scaleMs, ghosts) {
     const color = item.kind === 'hook' ? COLORS.hook : COLORS.mcp;
     const failed = item.ran === false;
     const ms = `${fmt.format(roundMs(item.endMs - item.startMs))} ms`;
-    const why = failed && item.reason ? ` <span class="why">${escapeHtml(item.reason)}</span>` : '';
+    const detail = failed ? item.reason : item.note;
+    const why = detail ? ` <span class="why">${escapeHtml(detail)}</span>` : '';
     const style = (from, to) => `left:${pct(from)};width:max(2px, calc(${pct(to)} - ${pct(from)}));background:${color};color:${color}`;
     let bars;
     if (item.kind === 'mcp' && typeof item.initMs === 'number' && item.initMs >= item.startMs && item.initMs <= item.endMs) {

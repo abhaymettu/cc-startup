@@ -167,5 +167,5 @@ export function hookLabel(command) {
   const script = words.find((word) => SCRIPT_EXT.test(word));
   if (script) return base(script);
   const program = words.find((word) => !(word.startsWith('$') && !word.includes('/')) && !WRAPPERS.has(base(word)));
-  return program ? base(program) : String(command).trim().slice(0, 40);
+  return program ? base(program) : 'hook';
 }
