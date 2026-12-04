@@ -89,9 +89,9 @@ async function discoverMcp({ cwd, configDir, home, settings, plugins }) {
     if (isPlainObject(projectEntry)) {
       candidates.push(...serverCandidates(projectEntry, {
         file: userPath,
-        source: 'user',
-        scope: 'project-user',
-        scopeRank: 2,
+        source: 'local',
+        scope: 'local',
+        scopeRank: 3,
       }));
     }
   }
@@ -109,7 +109,7 @@ async function discoverMcp({ cwd, configDir, home, settings, plugins }) {
       file: projectPath,
       source: 'project',
       scope: 'project',
-      scopeRank: 3,
+      scopeRank: 2,
     });
     const enabled = new Set(settings.enabledMcpjsonServers);
     const disabled = new Set(settings.disabledMcpjsonServers);
