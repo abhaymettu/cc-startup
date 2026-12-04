@@ -36,7 +36,7 @@ before(async () => {
   assert.ok(basicRun.report, 'basic fixture did not write a JSON report');
 });
 
-test('S1 command line writes reports and prints ranked cut list', () => {
+test('C1 C2 C4 C7 S1 command line writes reports and prints ranked cut list', () => {
   assert.match(basicRun.stdout, /^cc-startup: wall \d+(?:\.\d)? ms, \d+ approximate tokens\n/u);
   assert.match(basicRun.stdout, /\n1\. \d+(?:\.\d)?  hook  slow hook  project\n/u);
   assert.match(basicRun.stdout, /\nToken cuts \(approximate tokens\):\n/u);
@@ -47,7 +47,7 @@ test('S1 command line writes reports and prints ranked cut list', () => {
   assert.equal(path.basename(basicRun.htmlPath), 'cc-startup.html');
 });
 
-test('S1 defaults use process cwd CLAUDE_CONFIG_DIR and the cwd report directory', async () => {
+test('C5 C6 C7 S1 defaults use process cwd CLAUDE_CONFIG_DIR and the cwd report directory', async () => {
   const copy = await copyFixture('malformed/bad-hooks');
   await fs.writeFile(path.join(copy, 'config', 'settings.json'), '{}\n');
   const run = await runCcStartup(copy, {
@@ -64,7 +64,7 @@ test('S1 defaults use process cwd CLAUDE_CONFIG_DIR and the cwd report directory
   assert.ok(run.stdout.includes(`HTML: ${defaultHtml}`));
 });
 
-test('S1 --json prints the report instead of the cut list', async () => {
+test('C9 C11 C50 S1 --json prints the report instead of the cut list', async () => {
   const run = await runCcStartup(basicFixture, { args: ['--no-run', '--json'] });
   assert.equal(run.code, 0, run.stderr);
   const printed = JSON.parse(run.stdout);
@@ -74,7 +74,7 @@ test('S1 --json prints the report instead of the cut list', async () => {
   assert.ok(!run.stdout.includes('Time cuts'));
 });
 
-test('S1 malformed command line options exit 2 without a report', async () => {
+test('C12 S1 malformed command line options exit 2 without a report', async () => {
   const run = await runCcStartup(basicFixture, { args: ['--not-an-option'] });
   assert.equal(run.code, 2);
   assert.match(run.stderr, /command line: unknown option --not-an-option/u);
@@ -82,7 +82,7 @@ test('S1 malformed command line options exit 2 without a report', async () => {
   assert.equal(run.html, null);
 });
 
-test('S2 discovery merges SessionStart hooks and filters matchers', () => {
+test('C14 C17 C18 S2 discovery merges SessionStart hooks and filters matchers', () => {
   const names = itemNames(basicRun.report, 'hook');
   for (const name of ['fast hook', 'mid hook', 'slow hook', 'missing command', 'unsupported prompt hook']) {
     assert.ok(names.includes(name), `missing hook ${name}`);
@@ -94,7 +94,7 @@ test('S2 discovery merges SessionStart hooks and filters matchers', () => {
   assert.equal(findItem(basicRun.report, 'hook', 'unsupported prompt hook').skipped, 'unsupported type');
 });
 
-test('S2 discovery gates shadows and classifies MCP scopes', () => {
+test('C23 C24 C26 C27 S2 discovery gates shadows and classifies MCP scopes', () => {
   const items = basicRun.report.items.filter((item) => item.kind === 'mcp');
   const fixtureTools = items.filter((item) => item.name === 'fixture-tools');
   assert.equal(fixtureTools.length, 1);
@@ -111,7 +111,7 @@ test('S2 discovery gates shadows and classifies MCP scopes', () => {
   assert.ok(!names.includes('dropped-server'));
 });
 
-test('S2 user project MCP scope participates in precedence', async () => {
+test('C23 C25 S2 user project MCP scope participates in precedence', async () => {
   const copy = await copyFixture('basic');
   const userFile = path.join(copy, 'config', '.claude.json');
   const data = JSON.parse(await fs.readFile(userFile, 'utf8'));
@@ -134,7 +134,7 @@ test('S2 user project MCP scope participates in precedence', async () => {
   assert.equal(findItem(run.report, 'mcp', 'project-user-remote').skipped, 'not measured: remote');
 });
 
-test('S2 project memory discovery walks to HOME but not past its parent', async () => {
+test('C29 S2 project memory discovery walks to HOME but not past its parent', async () => {
   const copy = await copyFixture('malformed/bad-hooks');
   await fs.writeFile(path.join(copy, 'config', 'settings.json'), '{}\n');
   await fs.writeFile(path.join(copy, 'CLAUDE.md'), 'home ancestor memory\n');
@@ -146,7 +146,7 @@ test('S2 project memory discovery walks to HOME but not past its parent', async 
   assert.ok(!memoryPaths.includes(path.join(path.dirname(copy), 'CLAUDE.md')));
 });
 
-test('S2 discovery counts memory imports once and ignores code spans', () => {
+test('C30 S2 discovery counts memory imports once and ignores code spans', () => {
   const memory = basicRun.report.items.filter((item) => item.kind === 'memory');
   const byPath = (suffix) => memory.filter((item) => item.path && item.path.endsWith(suffix));
   assert.equal(byPath('managed/CLAUDE.md').length, 1);
@@ -164,7 +164,7 @@ test('S2 discovery counts memory imports once and ignores code spans', () => {
   assert.equal(nested.importedBy, path.join(projectDir, 'imports', 'shared.md'));
 });
 
-test('S2 memory imports stop at depth five', async () => {
+test('C30 S2 memory imports stop at depth five', async () => {
   const copy = await copyFixture('malformed/bad-hooks');
   await fs.writeFile(path.join(copy, 'config', 'settings.json'), '{}\n');
   const chain = ['one', 'two', 'three', 'four', 'five', 'six'];
@@ -184,7 +184,7 @@ test('S2 memory imports stop at depth five', async () => {
   assert.ok(!paths.some((file) => file.endsWith('six.md')));
 });
 
-test('S2 discovery counts only skill and agent frontmatter descriptions', () => {
+test('C31 C32 C33 S2 discovery counts only skill and agent frontmatter descriptions', () => {
   const userSkill = findItem(basicRun.report, 'skill', 'user-skill');
   const projectSkill = findItem(basicRun.report, 'skill', 'project-skill');
   const userAgent = findItem(basicRun.report, 'agent', 'user-agent');
@@ -198,7 +198,7 @@ test('S2 discovery counts only skill and agent frontmatter descriptions', () => 
   assert.equal(findItem(basicRun.report, 'agent', 'no-description').note, 'no description');
 });
 
-test('S2 enabled plugins contribute hooks MCP servers skills and agents', async () => {
+test('C20 C21 C22 C85 S2 enabled plugins contribute hooks MCP servers skills and agents', async () => {
   const run = await runCcStartup(fixturePath('plugin'));
   assert.equal(run.code, 0, run.stderr);
   const hook = findItem(run.report, 'hook', 'plugin hook');
@@ -220,7 +220,7 @@ test('S2 enabled plugins contribute hooks MCP servers skills and agents', async 
   assert.match(run.stdout, /Plugin cuts/u);
 });
 
-test('S3 hooks receive startup stdin project cwd and parallel starts', async () => {
+test('C34 C35 C36 C37 S3 hooks receive startup stdin project cwd and parallel starts', async () => {
   for (const name of ['fast', 'mid', 'slow']) {
     const sentinel = await readSentinel(basicRun.sentinelDir, name);
     const input = JSON.parse(await fs.readFile(path.join(basicRun.sentinelDir, `${name}.input`), 'utf8'));
@@ -231,13 +231,20 @@ test('S3 hooks receive startup stdin project cwd and parallel starts', async () 
     assert.match(input.session_id, /^cc-startup-\d+$/u);
     const sentinelProjectDir = await fs.readFile(path.join(basicRun.sentinelDir, `${name}.projectdir`), 'utf8');
     assert.equal(sentinelProjectDir, projectDir);
+    const item = findItem(basicRun.report, 'hook', `${name} hook`);
+    assert.equal(typeof item.startMs, 'number');
+    assert.equal(typeof item.endMs, 'number');
+    assert.equal(typeof item.exitCode, 'number');
+    assert.equal(typeof item.stdoutBytes, 'number');
+    assert.equal(typeof item.stderrBytes, 'number');
+    assert.equal(item.timedOut, false);
   }
   const runnable = basicRun.report.items.filter((item) => item.kind === 'hook' && item.ran === true);
   const starts = runnable.map((item) => item.startMs);
   assert.ok(Math.max(...starts) - Math.min(...starts) < 150, `hook starts were not parallel: ${starts}`);
 });
 
-test('S3 hook and server runtime failures stay visible and unranked', async () => {
+test('C38 C39 C47 C48 S3 hook and server runtime failures stay visible and unranked', async () => {
   const missing = findItem(basicRun.report, 'hook', 'missing command');
   assert.equal(missing.ran, false);
   assert.equal(missing.reason, 'exit 127: command not found');
@@ -255,7 +262,7 @@ test('S3 hook and server runtime failures stay visible and unranked', async () =
   assert.ok(!ranked.has('failing-server'));
 });
 
-test('S3 nonzero hook exit still counts as a measured run', async () => {
+test('C40 S3 nonzero hook exit still counts as a measured run', async () => {
   const copy = await copyFixture('malformed/bad-hooks');
   await fs.writeFile(path.join(copy, 'config', 'settings.json'), `${JSON.stringify({
     hooks: {
@@ -273,7 +280,7 @@ test('S3 nonzero hook exit still counts as a measured run', async () => {
   assert.equal(hook.tokens, 0);
 });
 
-test('S3 hook timeout is reported without dropping the item', async () => {
+test('C10 S3 hook timeout is reported without dropping the item', async () => {
   const copy = await copyFixture('malformed/bad-hooks');
   await fs.writeFile(path.join(copy, 'config', 'settings.json'), `${JSON.stringify({
     hooks: {
@@ -291,7 +298,7 @@ test('S3 hook timeout is reported without dropping the item', async () => {
   assert.ok(hook.endMs - hook.startMs < 1000);
 });
 
-test('S3 server timeout uses the per-server timeout', async () => {
+test('C10 S3 server timeout uses the per-server timeout', async () => {
   const copy = await copyFixture('malformed/bad-hooks');
   await fs.writeFile(path.join(copy, 'config', 'settings.json'), `${JSON.stringify({
     enableAllProjectMcpServers: true,
@@ -309,7 +316,7 @@ test('S3 server timeout uses the per-server timeout', async () => {
   assert.ok(server.endMs - server.startMs < 1000);
 });
 
-test('S3 stdio MCP initialize pagination and schema collection are measured', () => {
+test('C42 C43 C44 C45 C49 S3 stdio MCP initialize pagination and schema collection are measured', () => {
   const server = findItem(basicRun.report, 'mcp', 'fixture-tools');
   assert.equal(server.ran, true);
   assert.equal(server.tools, 3);
@@ -321,7 +328,7 @@ test('S3 stdio MCP initialize pagination and schema collection are measured', ()
   assert.equal(server.bytes, 456);
 });
 
-test('S4 token counts use countTokens and UTF-8 bytes of exact context strings', async () => {
+test('C51 C52 C77 S4 token counts use countTokens and UTF-8 bytes of exact context strings', async () => {
   const checks = [
     ['managed/CLAUDE.md', 'memory:managed:managed CLAUDE.md'],
     ['config/CLAUDE.md', 'memory:user:user CLAUDE.md'],
@@ -352,7 +359,7 @@ test('S4 token counts use countTokens and UTF-8 bytes of exact context strings',
   }
 });
 
-test('S5 report shape totals and tie-broken cut rankings are consistent', () => {
+test('C13 C15 C53 C54 C55 C56 C57 C58 S5 report shape totals and tie-broken cut rankings are consistent', () => {
   const report = basicRun.report;
   assert.equal(report.version, '0.1.0');
   assert.equal(report.tokenizer, '@anthropic-ai/tokenizer@0.0.4');
@@ -388,27 +395,27 @@ test('S5 report shape totals and tie-broken cut rankings are consistent', () => 
   assertDescendingWithIdTies(report.cuts.token, 'tokens');
 });
 
-test('S6 malformed settings JSON exits 2 names the file and writes no report', async () => {
+test('C60 C61 S6 malformed settings JSON exits 2 names the file and writes no report', async () => {
   await assertFixtureFails('malformed/bad-json', 'settings.json', 'invalid JSON');
 });
 
-test('S6 malformed hooks shape exits 2 names the file and writes no report', async () => {
+test('C62 S6 malformed hooks shape exits 2 names the file and writes no report', async () => {
   await assertFixtureFails('malformed/bad-hooks', 'settings.json', 'hooks is not an object');
 });
 
-test('S6 malformed MCP configuration exits 2 names the file and writes no report', async () => {
+test('C63 S6 malformed MCP configuration exits 2 names the file and writes no report', async () => {
   await assertFixtureFails('malformed/bad-mcp', '.mcp.json', 'mcpServers is not an object');
 });
 
-test('S6 unset server environment variable exits 2 names the server and writes no report', async () => {
+test('C63 S6 unset server environment variable exits 2 names the server and writes no report', async () => {
   await assertFixtureFails('malformed/missing-env', '.mcp.json', 'needs-env');
 });
 
-test('S6 invalid SessionStart matcher exits 2 names the file and writes no report', async () => {
+test('C62 S6 invalid SessionStart matcher exits 2 names the file and writes no report', async () => {
   await assertFixtureFails('malformed/bad-regex', 'settings.json', 'matcher is not a valid regex');
 });
 
-test('S6 malformed input variants fail closed across JSON file kinds', async () => {
+test('C61 S6 malformed input variants fail closed across JSON file kinds', async () => {
   const cases = [
     [
       'malformed/bad-hooks',
@@ -463,7 +470,7 @@ test('S6 malformed input variants fail closed across JSON file kinds', async () 
   }
 });
 
-test('S6 malformed hook entry shapes fail closed', async () => {
+test('C62 S6 malformed hook entry shapes fail closed', async () => {
   const cases = [
     [{ hooks: { SessionStart: {} } }, 'hooks.SessionStart is not an array'],
     [{ hooks: { SessionStart: [{ hooks: {} }] } }, 'hooks is not an array'],
@@ -476,7 +483,7 @@ test('S6 malformed hook entry shapes fail closed', async () => {
   }
 });
 
-test('S6 stdio server without a string command fails closed', async () => {
+test('C63 S6 stdio server without a string command fails closed', async () => {
   const copy = await copyFixture('malformed/bad-mcp');
   await fs.writeFile(path.join(copy, 'project', '.mcp.json'), `${JSON.stringify({
     mcpServers: { bad: {} },
@@ -484,7 +491,7 @@ test('S6 stdio server without a string command fails closed', async () => {
   await assertRunFails(copy, '.mcp.json', 'stdio server "bad" has no string command');
 });
 
-test('S6 unreadable settings file exits 2', async (t) => {
+test('C64 S6 unreadable settings file exits 2', async (t) => {
   if (process.geteuid && process.geteuid() === 0) {
     t.skip('root can read chmod zero files');
     return;
@@ -496,7 +503,7 @@ test('S6 unreadable settings file exits 2', async (t) => {
   await assertRunFails(copy, 'settings.json', 'unreadable');
 });
 
-test('S7 flame chart has labels colors hatching escaping and light dark CSS', () => {
+test('C65 C68 C69 S7 flame chart has labels colors hatching escaping and light dark CSS', () => {
   const html = basicRun.html;
   for (const color of ['#E69F00', '#56B4E9', '#009E73', '#CC79A7', '#0072B2', '#D55E00']) {
     assert.ok(html.includes(color), color);
@@ -541,11 +548,11 @@ test('S7 flame chart has labels colors hatching escaping and light dark CSS', ()
   assert.ok(escaped.includes('/tmp/&lt;cwd&gt;'));
 });
 
-test('S8 profiler leaves every fixture file unchanged', () => {
+test('C3 C80 C90 S8 profiler leaves every fixture file unchanged', () => {
   assert.deepEqual(hashesAfter, hashesBefore);
 });
 
-test('S9 package metadata matches the distribution contract', async () => {
+test('C70 C71 C72 C73 S9 package metadata matches the distribution contract', async () => {
   const packageJson = JSON.parse(await fs.readFile('package.json', 'utf8'));
   const lock = JSON.parse(await fs.readFile('package-lock.json', 'utf8'));
   assert.equal(packageJson.name, 'cc-startup');
@@ -554,6 +561,7 @@ test('S9 package metadata matches the distribution contract', async () => {
   assert.equal(packageJson.bin['cc-startup'], 'bin/cc-startup.js');
   assert.equal(packageJson.engines.node, '>=18');
   assert.equal(packageJson.license, 'MIT');
+  assert.equal(packageJson.scripts.test, 'node --test test/*.test.js');
   assert.deepEqual(packageJson.files, ['bin', 'src']);
   assert.deepEqual(Object.keys(packageJson.dependencies), ['@anthropic-ai/tokenizer']);
   assert.equal(packageJson.dependencies['@anthropic-ai/tokenizer'], '0.0.4');
@@ -561,11 +569,12 @@ test('S9 package metadata matches the distribution contract', async () => {
   const workflow = await fs.readFile('.github/workflows/ci.yml', 'utf8');
   assert.match(workflow, /ubuntu-latest/u);
   assert.match(workflow, /macos-latest/u);
+  assert.match(workflow, /node: \[18, 22\]/u);
   assert.match(workflow, /npm ci && npm test/u);
   assert.match(workflow, /permissions:\n  contents: read/u);
 });
 
-test('S10 timing order ranks measured durations within stated windows', () => {
+test('C75 S10 timing order ranks measured durations within stated windows', () => {
   const expected = [
     ['slow hook', 600],
     ['fixture-tools', 400],
@@ -581,7 +590,7 @@ test('S10 timing order ranks measured durations within stated windows', () => {
   });
 });
 
-test('S10 vacuous-truth guard cross-checks sentinels and missing command', async () => {
+test('C76 S10 vacuous-truth guard cross-checks sentinels and missing command', async () => {
   const expected = new Map([
     ['fast hook', 'fast'],
     ['mid hook', 'mid'],
@@ -605,7 +614,7 @@ test('S10 vacuous-truth guard cross-checks sentinels and missing command', async
   assert.ok(!sentinels.includes('missing.json'));
 });
 
-test('S10 differential testing matches sentinel timestamps token counts and tool list', async () => {
+test('C77 S10 differential testing matches sentinel timestamps token counts and tool list', async () => {
   const expected = new Map([
     ['fast hook', 'fast'],
     ['mid hook', 'mid'],
@@ -631,7 +640,7 @@ test('S10 differential testing matches sentinel timestamps token counts and tool
   assert.equal(server.tokens, schemaTokens);
 });
 
-test('S10 exact token counts match checked-in golden numbers', () => {
+test('C78 S10 exact token counts match checked-in golden numbers', () => {
   const expected = new Map([
     ['memory:managed:managed CLAUDE.md', 5],
     ['memory:user:user CLAUDE.md', 5],
@@ -660,7 +669,7 @@ test('S10 exact token counts match checked-in golden numbers', () => {
   assert.equal(basicRun.report.totals.tokens, 233);
 });
 
-test('S10 fail closed fixtures exit 2 name files and write no reports', async () => {
+test('C79 S10 fail closed fixtures exit 2 name files and write no reports', async () => {
   const fixtures = [
     ['malformed/bad-json', 'settings.json'],
     ['malformed/bad-hooks', 'settings.json'],
@@ -673,7 +682,7 @@ test('S10 fail closed fixtures exit 2 name files and write no reports', async ()
   }
 });
 
-test('S10 no-run emits not run time fields and no sentinels', async () => {
+test('C9 C50 C74 S10 no-run emits not run time fields and no sentinels', async () => {
   const run = await runCcStartup(basicFixture, { args: ['--no-run'] });
   assert.equal(run.code, 0, run.stderr);
   assert.deepEqual(await sentinelNames(run.sentinelDir), []);
@@ -691,7 +700,7 @@ test('S10 no-run emits not run time fields and no sentinels', async () => {
   assert.equal(run.report.totals.tokens, 112);
 });
 
-test('S10 what-if removes top cuts and recomputes exact totals', () => {
+test('C8 C93 S10 what-if removes top cuts and recomputes exact totals', () => {
   const report = basicRun.report;
   assert.ok(report.whatIf);
   assert.equal(report.whatIf.n, 2);
@@ -717,7 +726,7 @@ test('S10 what-if removes top cuts and recomputes exact totals', () => {
   }
 });
 
-test('S10 read-only preserves fixture SHA-256 values and mtimes', () => {
+test('C80 S10 read-only preserves fixture SHA-256 values and mtimes', () => {
   assert.deepEqual(hashesAfter, hashesBefore);
 });
 
@@ -798,12 +807,12 @@ function independentSchemaText(tool) {
   });
 }
 
-test('S4 differential testing: the reused tokenizer equals the package countTokens', () => {
+test('C84 C94 S4 differential testing: the reused tokenizer equals the package countTokens', () => {
   const samples = ['', 'plain text', 'Ünïcödé ﬁ ligature and emoji \u{1F600}', '<|endoftext|> special', '{"name":"x","input_schema":{}}', 'a'.repeat(5000)];
   for (const text of samples) assert.equal(reusedCountTokens(text), countTokens(text), JSON.stringify(text.slice(0, 30)));
 });
 
-test('S2 hook names are the script or program a command runs, never the whole command', () => {
+test('C81 S2 hook names are the script or program a command runs, never the whole command', () => {
   const cases = [
     ['/x/hooks/check-lane 2>/dev/null && exit 0; /usr/bin/python3 -I -X pycache_prefix=/x/c /x/hooks/check.py session', 'check.py'],
     ["/x/bin/notify-hub 2>/dev/null | /usr/bin/python3 -c 'import json'", 'notify-hub'],
@@ -814,7 +823,7 @@ test('S2 hook names are the script or program a command runs, never the whole co
   for (const [command, label] of cases) assert.equal(hookLabel(command), label, command);
 });
 
-test('S2 an identical hook command runs once and a file reached twice counts once', async () => {
+test('C82 C83 S2 an identical hook command runs once and a file reached twice counts once', async () => {
   const copy = await copyFixture('malformed/bad-hooks');
   const sentinel = path.join(copy, 'dup-runs.txt');
   const command = `echo run >> '${sentinel}'; echo dup context`;
