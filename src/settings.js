@@ -97,7 +97,7 @@ export function extractSessionHooks(hooksValue, { file, source, pluginRoot = nul
         hooks.push({
           kind: 'hook',
           source,
-          name: nonEmptyString(hookObject.name) || command,
+          name: nonEmptyString(hookObject.name) || hookLabel(command),
           command,
           timeoutMs: timeoutSeconds === null ? null : timeoutSeconds * 1000,
           configFile: file,
@@ -150,4 +150,22 @@ function firstNumber(...values) {
 
 function nonEmptyString(value) {
   return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+const SCRIPT_EXT = /\.(?:py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl|php|lua)$/u;
+const WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'env', 'exec', 'command', 'nohup', 'time', 'timeout',
+  'python', 'python3', 'node', 'bun', 'deno', 'ruby', 'perl', 'npx', 'uvx', 'uv', 'run']);
+
+// A short display name for a command hook: the first script file it runs, else the first program
+// that is not a shell, interpreter or wrapper. The full command stays in `command`.
+export function hookLabel(command) {
+  const words = String(command)
+    .split(/[\s;&|()]+/u)
+    .map((word) => word.replace(/^['"]+|['"]+$/gu, ''))
+    .filter((word) => word && !word.startsWith('-') && !/[<>=]/u.test(word) && !/^\d+$/u.test(word));
+  const base = (word) => word.split('/').filter(Boolean).pop() || word;
+  const script = words.find((word) => SCRIPT_EXT.test(word));
+  if (script) return base(script);
+  const program = words.find((word) => !(word.startsWith('$') && !word.includes('/')) && !WRAPPERS.has(base(word)));
+  return program ? base(program) : String(command).trim().slice(0, 40);
 }
