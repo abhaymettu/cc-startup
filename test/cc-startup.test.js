@@ -1,0 +1,734 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { before, test } from 'node:test';
+import { renderHtml } from '../src/html.js';
+import { countTokens } from '../src/tokens.js';
+import {
+  copyFixture,
+  findItem,
+  fixturePath,
+  hashTree,
+  itemNames,
+  readSentinel,
+  runCcStartup,
+  sentinelNames,
+} from './helpers.js';
+
+const basicFixture = fixturePath('basic');
+const projectDir = path.join(basicFixture, 'project');
+let basicRun;
+let hashesBefore;
+let hashesAfter;
+
+before(async () => {
+  hashesBefore = await hashTree(basicFixture);
+  basicRun = await runCcStartup(basicFixture, { args: ['--what-if', '2'] });
+  hashesAfter = await hashTree(basicFixture);
+  assert.equal(basicRun.code, 0, basicRun.stderr);
+  assert.ok(basicRun.report, 'basic fixture did not write a JSON report');
+});
+
+test('S1 command line writes reports and prints ranked cut list', () => {
+  assert.match(basicRun.stdout, /^cc-startup: wall \d+(?:\.\d)? ms, \d+ approximate tokens\n/u);
+  assert.match(basicRun.stdout, /\n1\. \d+(?:\.\d)?  hook  slow hook  project\n/u);
+  assert.match(basicRun.stdout, /\nToken cuts \(approximate tokens\):\n/u);
+  assert.match(basicRun.stdout, /\n1\. 110  mcp  fixture-tools  project\n/u);
+  assert.ok(basicRun.stdout.includes(`HTML: ${basicRun.htmlPath}`));
+  assert.ok(basicRun.html.includes('<!doctype html>'));
+  assert.equal(path.basename(basicRun.jsonPath), 'cc-startup.json');
+  assert.equal(path.basename(basicRun.htmlPath), 'cc-startup.html');
+});
+
+test('S1 --json prints the report instead of the cut list', async () => {
+  const run = await runCcStartup(basicFixture, { args: ['--no-run', '--json'] });
+  assert.equal(run.code, 0, run.stderr);
+  const printed = JSON.parse(run.stdout);
+  assert.equal(printed.version, '0.1.0');
+  assert.equal(printed.totals.tokens, run.report.totals.tokens);
+  assert.equal(printed.totals.wallMs, 'not run');
+  assert.ok(!run.stdout.includes('Time cuts'));
+});
+
+test('S1 malformed command line options exit 2 without a report', async () => {
+  const run = await runCcStartup(basicFixture, { args: ['--not-an-option'] });
+  assert.equal(run.code, 2);
+  assert.match(run.stderr, /command line: unknown option --not-an-option/u);
+  assert.equal(run.report, null);
+  assert.equal(run.html, null);
+});
+
+test('S2 discovery merges SessionStart hooks and filters matchers', () => {
+  const names = itemNames(basicRun.report, 'hook');
+  for (const name of ['fast hook', 'mid hook', 'slow hook', 'missing command', 'unsupported prompt hook']) {
+    assert.ok(names.includes(name), `missing hook ${name}`);
+  }
+  assert.ok(!names.includes('filtered hook'));
+  assert.equal(findItem(basicRun.report, 'hook', 'fast hook').source, 'managed');
+  assert.equal(findItem(basicRun.report, 'hook', 'mid hook').source, 'user');
+  assert.equal(findItem(basicRun.report, 'hook', 'slow hook').source, 'project');
+  assert.equal(findItem(basicRun.report, 'hook', 'unsupported prompt hook').skipped, 'unsupported type');
+});
+
+test('S2 discovery gates shadows and classifies MCP scopes', () => {
+  const items = basicRun.report.items.filter((item) => item.kind === 'mcp');
+  const fixtureTools = items.filter((item) => item.name === 'fixture-tools');
+  assert.equal(fixtureTools.length, 1);
+  assert.equal(fixtureTools[0].source, 'project');
+  assert.equal(fixtureTools[0].ran, true);
+
+  const shadowed = items.filter((item) => item.name === 'shadowed-remote');
+  assert.equal(shadowed.length, 2);
+  assert.ok(shadowed.some((item) => item.source === 'user' && item.skipped === 'shadowed'));
+  assert.ok(shadowed.some((item) => item.source === 'project' && item.skipped === 'not measured: remote'));
+  assert.equal(findItem(basicRun.report, 'mcp', 'user-remote').skipped, 'not measured: remote');
+  const names = items.map((item) => item.name);
+  assert.ok(!names.includes('disabled-server'));
+  assert.ok(!names.includes('dropped-server'));
+});
+
+test('S2 user project MCP scope participates in precedence', async () => {
+  const copy = await copyFixture('basic');
+  const userFile = path.join(copy, 'config', '.claude.json');
+  const data = JSON.parse(await fs.readFile(userFile, 'utf8'));
+  data.projects = {
+    [path.join(copy, 'project')]: {
+      mcpServers: {
+        'fixture-tools': { type: 'http', url: 'http://127.0.0.1:9/shadowed' },
+        'project-user-remote': { type: 'sse', url: 'http://127.0.0.1:9/remote' },
+      },
+    },
+  };
+  await fs.writeFile(userFile, `${JSON.stringify(data, null, 2)}\n`);
+  const run = await runCcStartup(copy, { args: ['--no-run'] });
+  assert.equal(run.code, 0, run.stderr);
+  const fixtureTools = run.report.items.filter((item) => item.kind === 'mcp' && item.name === 'fixture-tools');
+  assert.equal(fixtureTools.length, 2);
+  assert.ok(fixtureTools.some((item) => item.source === 'project' && !item.skipped));
+  assert.ok(fixtureTools.some((item) => item.source === 'user' && item.skipped === 'shadowed'));
+  assert.equal(findItem(run.report, 'mcp', 'project-user-remote').skipped, 'not measured: remote');
+});
+
+test('S2 discovery counts memory imports once and ignores code spans', () => {
+  const memory = basicRun.report.items.filter((item) => item.kind === 'memory');
+  const byPath = (suffix) => memory.filter((item) => item.path && item.path.endsWith(suffix));
+  assert.equal(byPath('managed/CLAUDE.md').length, 1);
+  assert.equal(byPath('config/CLAUDE.md').length, 1);
+  assert.equal(byPath('project/CLAUDE.md').length, 1);
+  assert.equal(byPath('project/.claude/CLAUDE.md').length, 1);
+  assert.equal(byPath('project/CLAUDE.local.md').length, 1);
+  assert.equal(byPath('project/imports/shared.md').length, 1);
+  assert.equal(byPath('project/imports/nested.md').length, 1);
+  assert.equal(byPath('project/imports/ignored-inline.md').length, 0);
+  assert.equal(byPath('project/imports/ignored-fenced.md').length, 0);
+  const shared = byPath('project/imports/shared.md')[0];
+  assert.equal(shared.importedBy, path.join(projectDir, 'CLAUDE.md'));
+  const nested = byPath('project/imports/nested.md')[0];
+  assert.equal(nested.importedBy, path.join(projectDir, 'imports', 'shared.md'));
+});
+
+test('S2 memory imports stop at depth five', async () => {
+  const copy = await copyFixture('malformed/bad-hooks');
+  await fs.writeFile(path.join(copy, 'config', 'settings.json'), '{}\n');
+  const chain = ['one', 'two', 'three', 'four', 'five', 'six'];
+  await fs.writeFile(path.join(copy, 'project', 'CLAUDE.md'), 'root\n\n@one.md\n');
+  for (let index = 0; index < chain.length; index += 1) {
+    const name = chain[index];
+    const next = chain[index + 1];
+    await fs.writeFile(
+      path.join(copy, 'project', `${name}.md`),
+      next ? `${name}\n\n@${next}.md\n` : `${name}\n`,
+    );
+  }
+  const run = await runCcStartup(copy, { args: ['--no-run'] });
+  assert.equal(run.code, 0, run.stderr);
+  const paths = run.report.items.filter((item) => item.kind === 'memory').map((item) => item.path || '');
+  assert.ok(paths.some((file) => file.endsWith('five.md')));
+  assert.ok(!paths.some((file) => file.endsWith('six.md')));
+});
+
+test('S2 discovery counts only skill and agent frontmatter descriptions', () => {
+  const userSkill = findItem(basicRun.report, 'skill', 'user-skill');
+  const projectSkill = findItem(basicRun.report, 'skill', 'project-skill');
+  const userAgent = findItem(basicRun.report, 'agent', 'user-agent');
+  const projectAgent = findItem(basicRun.report, 'agent', 'project-agent');
+  assert.equal(userSkill.tokens, 8);
+  assert.equal(projectSkill.tokens, 8);
+  assert.equal(userAgent.tokens, 8);
+  assert.equal(projectAgent.tokens, 8);
+  assert.equal(findItem(basicRun.report, 'skill', 'no-description-skill').note, 'no description');
+  assert.equal(findItem(basicRun.report, 'skill', 'no-description-skill').tokens, 0);
+  assert.equal(findItem(basicRun.report, 'agent', 'no-description').note, 'no description');
+});
+
+test('S2 enabled plugins contribute hooks MCP servers skills and agents', async () => {
+  const run = await runCcStartup(fixturePath('plugin'));
+  assert.equal(run.code, 0, run.stderr);
+  const hook = findItem(run.report, 'hook', 'plugin hook');
+  assert.equal(hook.source, 'plugin:fixture-plugin');
+  assert.equal(hook.ran, true);
+  assert.equal(hook.tokens, countTokens('plugin hook context\n'));
+  assert.equal(findItem(run.report, 'skill', 'plugin-skill').source, 'plugin:fixture-plugin');
+  assert.equal(findItem(run.report, 'agent', 'plugin-agent').source, 'plugin:fixture-plugin');
+  assert.equal(findItem(run.report, 'mcp', 'plugin-remote').skipped, 'not measured: remote');
+  assert.ok(run.report.sources.some((source) => (
+    source.kind === 'plugin' && source.name === 'missing-plugin' && source.skipped === 'not installed'
+  )));
+});
+
+test('S3 hooks receive startup stdin project cwd and parallel starts', async () => {
+  for (const name of ['fast', 'mid', 'slow']) {
+    const sentinel = await readSentinel(basicRun.sentinelDir, name);
+    const input = JSON.parse(sentinel.input);
+    assert.equal(input.hook_event_name, 'SessionStart');
+    assert.equal(input.source, 'startup');
+    assert.equal(input.cwd, projectDir);
+    assert.equal(input.transcript_path, '');
+    assert.match(input.session_id, /^cc-startup-\d+$/u);
+    assert.equal(sentinel.projectDir, projectDir);
+  }
+  const runnable = basicRun.report.items.filter((item) => item.kind === 'hook' && item.ran === true);
+  const starts = runnable.map((item) => item.startMs);
+  assert.ok(Math.max(...starts) - Math.min(...starts) < 150, `hook starts were not parallel: ${starts}`);
+});
+
+test('S3 hook and server runtime failures stay visible and unranked', async () => {
+  const missing = findItem(basicRun.report, 'hook', 'missing command');
+  assert.equal(missing.ran, false);
+  assert.equal(missing.reason, 'exit 127: command not found');
+  assert.equal(typeof missing.startMs, 'number');
+  assert.equal(typeof missing.endMs, 'number');
+  assert.ok(!(await sentinelNames(basicRun.sentinelDir)).includes('missing.json'));
+
+  const failingServer = findItem(basicRun.report, 'mcp', 'failing-server');
+  assert.equal(failingServer.ran, false);
+  assert.equal(failingServer.reason, 'exit before initialize result');
+  assert.match(failingServer.stderrTail, /fixture server failure/u);
+  assert.ok(failingServer.stderrTail.length <= 500);
+  const ranked = new Set(basicRun.report.cuts.time.map((cut) => cut.name));
+  assert.ok(!ranked.has('missing command'));
+  assert.ok(!ranked.has('failing-server'));
+});
+
+test('S3 hook timeout is reported without dropping the item', async () => {
+  const copy = await copyFixture('malformed/bad-hooks');
+  await fs.writeFile(path.join(copy, 'config', 'settings.json'), `${JSON.stringify({
+    hooks: {
+      SessionStart: [{
+        hooks: [{ type: 'command', name: 'timeout hook', command: 'sleep 2', timeout: 0.1 }],
+      }],
+    },
+  }, null, 2)}\n`);
+  const run = await runCcStartup(copy);
+  assert.equal(run.code, 0, run.stderr);
+  const hook = findItem(run.report, 'hook', 'timeout hook');
+  assert.equal(hook.ran, false);
+  assert.equal(hook.reason, 'timeout');
+  assert.equal(hook.timedOut, true);
+  assert.ok(hook.endMs - hook.startMs < 1000);
+});
+
+test('S3 server timeout uses the per-server timeout', async () => {
+  const copy = await copyFixture('malformed/bad-hooks');
+  await fs.writeFile(path.join(copy, 'config', 'settings.json'), `${JSON.stringify({
+    enableAllProjectMcpServers: true,
+  }, null, 2)}\n`);
+  await fs.writeFile(path.join(copy, 'project', '.mcp.json'), `${JSON.stringify({
+    mcpServers: {
+      silent: { command: 'node', args: ['-e', 'setTimeout(() => {}, 2000)'] },
+    },
+  }, null, 2)}\n`);
+  const run = await runCcStartup(copy, { args: ['--timeout-ms', '150'] });
+  assert.equal(run.code, 0, run.stderr);
+  const server = findItem(run.report, 'mcp', 'silent');
+  assert.equal(server.ran, false);
+  assert.equal(server.reason, 'timeout');
+  assert.ok(server.endMs - server.startMs < 1000);
+});
+
+test('S3 stdio MCP initialize pagination and schema collection are measured', () => {
+  const server = findItem(basicRun.report, 'mcp', 'fixture-tools');
+  assert.equal(server.ran, true);
+  assert.equal(server.tools, 3);
+  assert.deepEqual(server.toolNames, ['fixture_lookup', 'fixture_write', 'fixture_status']);
+  assert.ok(server.initMs >= server.startMs);
+  assert.ok(server.endMs > server.initMs);
+  assert.ok(server.endMs - server.startMs >= 400);
+  assert.equal(server.tokens, 110);
+  assert.equal(server.bytes, 456);
+});
+
+test('S4 token counts use countTokens and UTF-8 bytes of exact context strings', async () => {
+  const checks = [
+    ['managed/CLAUDE.md', 'memory:managed:managed CLAUDE.md'],
+    ['config/CLAUDE.md', 'memory:user:user CLAUDE.md'],
+    ['project/CLAUDE.md', 'memory:project:CLAUDE.md'],
+    ['project/.claude/CLAUDE.md', 'memory:project:.claude/CLAUDE.md'],
+    ['project/CLAUDE.local.md', 'memory:local:CLAUDE.local.md'],
+    ['project/imports/shared.md', 'memory:project:@imports/shared.md'],
+    ['project/imports/nested.md', 'memory:project:@nested.md'],
+  ];
+  for (const [relative, id] of checks) {
+    const text = await fs.readFile(path.join(basicFixture, relative), 'utf8');
+    const item = basicRun.report.items.find((entry) => entry.id === id);
+    assert.equal(item.tokens, countTokens(text), id);
+    assert.equal(item.bytes, Buffer.byteLength(text), id);
+  }
+  for (const [id, text] of [
+    ['skill:user:user-skill', 'user-skill: User skill description.'],
+    ['skill:project:project-skill', 'project-skill: Project skill description.'],
+    ['agent:user:user-agent', 'user-agent: User agent description.'],
+    ['agent:project:project-agent', 'project-agent: Project agent description.'],
+    ['hook:managed:fast hook', 'fast hook context\n'],
+    ['hook:user:mid hook', 'mid hook context'],
+    ['hook:project:slow hook', 'slow hook context\n'],
+  ]) {
+    const item = basicRun.report.items.find((entry) => entry.id === id);
+    assert.equal(item.tokens, countTokens(text), id);
+    assert.equal(item.bytes, Buffer.byteLength(text), id);
+  }
+});
+
+test('S5 report shape totals and tie-broken cut rankings are consistent', () => {
+  const report = basicRun.report;
+  assert.equal(report.version, '0.1.0');
+  assert.equal(report.tokenizer, '@anthropic-ai/tokenizer@0.0.4');
+  assert.equal(report.approximateTokens, true);
+  assert.equal(report.cwd, projectDir);
+  assert.equal(report.configDir, path.join(basicFixture, 'config'));
+  for (const key of ['sources', 'items', 'totals', 'cuts']) assert.ok(Object.hasOwn(report, key), key);
+  for (const source of report.sources.filter((entry) => entry.kind === 'settings')) {
+    assert.equal(source.present, true, source.path);
+  }
+  for (const item of report.items) {
+    assert.ok(item.id.startsWith(`${item.kind}:${item.source}:`), item.id);
+    assert.equal(typeof item.name, 'string');
+    assert.equal(typeof item.bytes, 'number');
+    assert.equal(typeof item.tokens, 'number');
+  }
+  const expectedTokens = report.items.reduce((sum, item) => sum + item.tokens, 0);
+  const expectedBytes = report.items.reduce((sum, item) => sum + item.bytes, 0);
+  assert.equal(report.totals.tokens, expectedTokens);
+  assert.equal(report.totals.bytes, expectedBytes);
+  for (const kind of ['hook', 'mcp', 'memory', 'skill', 'agent']) {
+    assert.equal(
+      report.totals.tokensByKind[kind],
+      report.items.filter((item) => item.kind === kind).reduce((sum, item) => sum + item.tokens, 0),
+    );
+  }
+  assert.equal(report.totals.wallMs, maxEnd(report.items, ['hook', 'mcp']));
+  assert.equal(report.totals.hookMs, maxEnd(report.items, ['hook']));
+  assert.equal(report.totals.mcpMs, maxEnd(report.items, ['mcp']));
+  assertDescendingWithIdTies(report.cuts.time, 'ms');
+  assertDescendingWithIdTies(report.cuts.token, 'tokens');
+});
+
+test('S6 malformed settings JSON exits 2 names the file and writes no report', async () => {
+  await assertFixtureFails('malformed/bad-json', 'settings.json', 'invalid JSON');
+});
+
+test('S6 malformed hooks shape exits 2 names the file and writes no report', async () => {
+  await assertFixtureFails('malformed/bad-hooks', 'settings.json', 'hooks is not an object');
+});
+
+test('S6 malformed MCP configuration exits 2 names the file and writes no report', async () => {
+  await assertFixtureFails('malformed/bad-mcp', '.mcp.json', 'mcpServers is not an object');
+});
+
+test('S6 unset server environment variable exits 2 names the server and writes no report', async () => {
+  await assertFixtureFails('malformed/missing-env', '.mcp.json', 'needs-env');
+});
+
+test('S6 invalid SessionStart matcher exits 2 names the file and writes no report', async () => {
+  await assertFixtureFails('malformed/bad-regex', 'settings.json', 'matcher is not a valid regex');
+});
+
+test('S6 malformed input variants fail closed across JSON file kinds', async () => {
+  const cases = [
+    [
+      'malformed/bad-hooks',
+      'settings.json',
+      'top level is not an object',
+      async (root) => fs.writeFile(path.join(root, 'config', 'settings.json'), '[]\n'),
+    ],
+    [
+      'malformed/bad-hooks',
+      '.claude.json',
+      'invalid JSON',
+      async (root) => fs.writeFile(path.join(root, 'config', '.claude.json'), '{\n'),
+    ],
+    [
+      'malformed/bad-hooks',
+      '.claude.json',
+      'top level is not an object',
+      async (root) => fs.writeFile(path.join(root, 'config', '.claude.json'), '[]\n'),
+    ],
+    [
+      'malformed/bad-mcp',
+      '.mcp.json',
+      'invalid JSON',
+      async (root) => fs.writeFile(path.join(root, 'project', '.mcp.json'), '{\n'),
+    ],
+    [
+      'malformed/bad-hooks',
+      'installed_plugins.json',
+      'invalid JSON',
+      async (root) => {
+        await fs.mkdir(path.join(root, 'config', 'plugins'), { recursive: true });
+        await fs.writeFile(path.join(root, 'config', 'plugins', 'installed_plugins.json'), '{\n');
+      },
+    ],
+    [
+      'plugin',
+      'hooks.json',
+      'invalid JSON',
+      async (root) => fs.writeFile(
+        path.join(root, 'config', 'plugins', 'fixture-plugin', 'hooks', 'hooks.json'),
+        '{\n',
+      ),
+    ],
+  ];
+  for (const [fixture, fileNeedle, problemNeedle, mutate] of cases) {
+    const copy = await copyFixture(fixture);
+    if (fixture.startsWith('malformed/')) {
+      await fs.writeFile(path.join(copy, 'config', 'settings.json'), '{}\n');
+    }
+    await mutate(copy);
+    await assertRunFails(copy, fileNeedle, problemNeedle);
+  }
+});
+
+test('S6 malformed hook entry shapes fail closed', async () => {
+  const cases = [
+    [{ hooks: { SessionStart: {} } }, 'hooks.SessionStart is not an array'],
+    [{ hooks: { SessionStart: [{ hooks: {} }] } }, 'hooks is not an array'],
+    [{ hooks: { SessionStart: [{ hooks: [{ type: 'command' }] }] } }, 'no string command'],
+  ];
+  for (const [settings, problem] of cases) {
+    const copy = await copyFixture('malformed/bad-hooks');
+    await fs.writeFile(path.join(copy, 'config', 'settings.json'), `${JSON.stringify(settings)}\n`);
+    await assertRunFails(copy, 'settings.json', problem);
+  }
+});
+
+test('S6 stdio server without a string command fails closed', async () => {
+  const copy = await copyFixture('malformed/bad-mcp');
+  await fs.writeFile(path.join(copy, 'project', '.mcp.json'), `${JSON.stringify({
+    mcpServers: { bad: {} },
+  })}\n`);
+  await assertRunFails(copy, '.mcp.json', 'stdio server "bad" has no string command');
+});
+
+test('S6 unreadable settings file exits 2', async (t) => {
+  if (process.geteuid && process.geteuid() === 0) {
+    t.skip('root can read chmod zero files');
+    return;
+  }
+  const copy = await copyFixture('malformed/bad-hooks');
+  const settings = path.join(copy, 'config', 'settings.json');
+  await fs.writeFile(settings, '{}\n');
+  await fs.chmod(settings, 0);
+  await assertRunFails(copy, 'settings.json', 'unreadable');
+});
+
+test('S7 flame chart has labels colors hatching escaping and light dark CSS', () => {
+  const html = basicRun.html;
+  for (const color of ['#E69F00', '#56B4E9', '#009E73', '#CC79A7', '#0072B2', '#D55E00']) {
+    assert.ok(html.includes(color), color);
+  }
+  for (const text of [
+    'fast hook',
+    'slow hook',
+    'fixture-tools',
+    'exit 127: command not found',
+    'mcp schema',
+    'hook output',
+    'prefers-color-scheme',
+    'Token counts are approximate',
+    '@anthropic-ai/tokenizer@0.0.4',
+    'Before',
+    'After top 2 cuts',
+  ]) {
+    assert.ok(html.includes(text), text);
+  }
+  assert.ok(!/https?:\/\//u.test(html), 'HTML must not reference the network');
+  assert.ok(html.includes('url(#hatch-hook-before)'));
+
+  const escaped = renderHtml({
+    version: '0.1.0',
+    tokenizer: '@anthropic-ai/tokenizer@0.0.4',
+    cwd: '/tmp/<cwd>',
+    items: [{
+      id: 'hook:user:<script>alert(1)</script>',
+      kind: 'hook',
+      source: 'user',
+      name: '<script>alert(1)</script>',
+      ran: true,
+      startMs: 0,
+      endMs: 1,
+      bytes: 0,
+      tokens: 1,
+    }],
+    totals: { wallMs: 1, tokens: 1 },
+  });
+  assert.ok(!escaped.includes('<script>alert(1)</script>'));
+  assert.ok(escaped.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  assert.ok(escaped.includes('/tmp/&lt;cwd&gt;'));
+});
+
+test('S8 profiler leaves every fixture file unchanged', () => {
+  assert.deepEqual(hashesAfter, hashesBefore);
+});
+
+test('S9 package metadata matches the distribution contract', async () => {
+  const packageJson = JSON.parse(await fs.readFile('package.json', 'utf8'));
+  const lock = JSON.parse(await fs.readFile('package-lock.json', 'utf8'));
+  assert.equal(packageJson.name, 'cc-startup');
+  assert.equal(packageJson.version, '0.1.0');
+  assert.equal(packageJson.type, 'module');
+  assert.equal(packageJson.bin['cc-startup'], 'bin/cc-startup.js');
+  assert.equal(packageJson.engines.node, '>=18');
+  assert.equal(packageJson.license, 'MIT');
+  assert.deepEqual(packageJson.files, ['bin', 'src']);
+  assert.deepEqual(Object.keys(packageJson.dependencies), ['@anthropic-ai/tokenizer']);
+  assert.equal(packageJson.dependencies['@anthropic-ai/tokenizer'], '0.0.4');
+  assert.equal(lock.packages['node_modules/@anthropic-ai/tokenizer'].version, '0.0.4');
+  const workflow = await fs.readFile('.github/workflows/ci.yml', 'utf8');
+  assert.match(workflow, /ubuntu-latest/u);
+  assert.match(workflow, /macos-latest/u);
+  assert.match(workflow, /npm ci && npm test/u);
+  assert.match(workflow, /permissions:\n  contents: read/u);
+});
+
+test('S10 timing order ranks measured durations within stated windows', () => {
+  const expected = [
+    ['slow hook', 600],
+    ['fixture-tools', 400],
+    ['mid hook', 300],
+    ['fast hook', 100],
+  ];
+  const top = basicRun.report.cuts.time.slice(0, 4);
+  assert.deepEqual(top.map((cut) => cut.name), expected.map(([name]) => name));
+  top.forEach((cut, index) => {
+    const sleep = expected[index][1];
+    assert.ok(cut.ms >= sleep, `${cut.name} was faster than its sleep`);
+    assert.ok(cut.ms <= sleep + 400, `${cut.name} exceeded the stated timing window: ${cut.ms}`);
+  });
+});
+
+test('S10 vacuous-truth guard cross-checks sentinels and missing command', async () => {
+  const expected = new Map([
+    ['fast hook', 'fast'],
+    ['mid hook', 'mid'],
+    ['slow hook', 'slow'],
+  ]);
+  const ranHooks = basicRun.report.items.filter((item) => item.kind === 'hook' && item.ran === true);
+  assert.ok(ranHooks.length >= 3, 'vacuous-truth floor: fewer than 3 hooks ran');
+  const sentinels = await sentinelNames(basicRun.sentinelDir);
+  assert.deepEqual(sentinels, ['fast.json', 'mid.json', 'slow.json']);
+  for (const hook of ranHooks) {
+    const sentinelName = expected.get(hook.name);
+    assert.ok(sentinelName, `unexpected ran hook ${hook.name}`);
+    assert.ok(sentinels.includes(`${sentinelName}.json`), `missing sentinel for ${hook.name}`);
+  }
+  for (const sentinel of sentinels) {
+    const hookName = [...expected.entries()].find(([, file]) => `${file}.json` === sentinel)?.[0];
+    assert.ok(hookName, `sentinel ${sentinel} does not belong to a ran hook`);
+    assert.ok(ranHooks.some((hook) => hook.name === hookName));
+  }
+  assert.equal(findItem(basicRun.report, 'hook', 'missing command').ran, false);
+  assert.ok(!sentinels.includes('missing.json'));
+});
+
+test('S10 differential testing matches sentinel timestamps token counts and tool list', async () => {
+  const expected = new Map([
+    ['fast hook', 'fast'],
+    ['mid hook', 'mid'],
+    ['slow hook', 'slow'],
+  ]);
+  for (const [hookName, sentinelName] of expected) {
+    const item = findItem(basicRun.report, 'hook', hookName);
+    const sentinel = await readSentinel(basicRun.sentinelDir, sentinelName);
+    const reported = item.endMs - item.startMs;
+    const owned = sentinel.end - sentinel.start;
+    assert.ok(Math.abs(reported - owned) <= 150, `${hookName}: reported ${reported}, sentinel ${owned}`);
+  }
+
+  const projectMemory = await fs.readFile(path.join(basicFixture, 'project', 'CLAUDE.md'), 'utf8');
+  assert.equal(findItem(basicRun.report, 'memory', 'CLAUDE.md').tokens, countTokens(projectMemory));
+  assert.equal(findItem(basicRun.report, 'skill', 'user-skill').tokens, countTokens('user-skill: User skill description.'));
+  assert.equal(findItem(basicRun.report, 'hook', 'fast hook').tokens, countTokens('fast hook context\n'));
+
+  const declaredTools = independentTools();
+  const server = findItem(basicRun.report, 'mcp', 'fixture-tools');
+  assert.deepEqual(server.toolNames, declaredTools.map((tool) => tool.name));
+  const schemaTokens = declaredTools.reduce((sum, tool) => sum + countTokens(independentSchemaText(tool)), 0);
+  assert.equal(server.tokens, schemaTokens);
+});
+
+test('S10 exact token counts match checked-in golden numbers', () => {
+  const expected = new Map([
+    ['memory:managed:managed CLAUDE.md', 5],
+    ['memory:user:user CLAUDE.md', 5],
+    ['memory:project:CLAUDE.md', 40],
+    ['memory:project:.claude/CLAUDE.md', 6],
+    ['memory:local:CLAUDE.local.md', 5],
+    ['memory:project:@imports/shared.md', 13],
+    ['memory:project:@nested.md', 6],
+    ['skill:user:user-skill', 8],
+    ['skill:project:project-skill', 8],
+    ['agent:user:user-agent', 8],
+    ['agent:project:project-agent', 8],
+    ['hook:managed:fast hook', 4],
+    ['hook:user:mid hook', 3],
+    ['hook:project:slow hook', 4],
+    ['mcp:project:fixture-tools', 110],
+  ]);
+  let sum = 0;
+  for (const [id, tokens] of expected) {
+    const item = basicRun.report.items.find((entry) => entry.id === id);
+    assert.ok(item, `missing item ${id}`);
+    assert.equal(item.tokens, tokens, id);
+    sum += tokens;
+  }
+  assert.equal(sum, 233);
+  assert.equal(basicRun.report.totals.tokens, 233);
+});
+
+test('S10 fail closed fixtures exit 2 name files and write no reports', async () => {
+  const fixtures = [
+    ['malformed/bad-json', 'settings.json'],
+    ['malformed/bad-hooks', 'settings.json'],
+    ['malformed/bad-mcp', '.mcp.json'],
+    ['malformed/missing-env', '.mcp.json'],
+    ['malformed/bad-regex', 'settings.json'],
+  ];
+  for (const [fixture, fileNeedle] of fixtures) {
+    await assertFixtureFails(fixture, fileNeedle, '');
+  }
+});
+
+test('S10 no-run emits not run time fields and no sentinels', async () => {
+  const run = await runCcStartup(basicFixture, { args: ['--no-run'] });
+  assert.equal(run.code, 0, run.stderr);
+  assert.deepEqual(await sentinelNames(run.sentinelDir), []);
+  assert.equal(run.report.totals.wallMs, 'not run');
+  assert.equal(run.report.totals.hookMs, 'not run');
+  assert.equal(run.report.totals.mcpMs, 'not run');
+  for (const item of run.report.items.filter((entry) => (
+    (entry.kind === 'hook' || entry.kind === 'mcp') && !entry.skipped
+  ))) {
+    assert.equal(item.startMs, 'not run', item.id);
+    assert.equal(item.endMs, 'not run', item.id);
+    assert.equal(item.ran, undefined, item.id);
+    if (item.kind === 'mcp') assert.equal(item.initMs, 'not run', item.id);
+  }
+  assert.equal(run.report.totals.tokens, 112);
+});
+
+test('S10 what-if removes top cuts and recomputes exact totals', () => {
+  const report = basicRun.report;
+  assert.ok(report.whatIf);
+  assert.equal(report.whatIf.n, 2);
+  assert.deepEqual(report.whatIf.removed.time, ['hook:project:slow hook', 'mcp:project:fixture-tools']);
+  assert.deepEqual(report.whatIf.removed.token, ['mcp:project:fixture-tools', 'memory:project:CLAUDE.md']);
+  assert.deepEqual(report.whatIf.removed.union, [
+    'hook:project:slow hook',
+    'mcp:project:fixture-tools',
+    'memory:project:CLAUDE.md',
+  ]);
+  const removed = new Set(report.whatIf.removed.union);
+  const remaining = report.items.filter((item) => !removed.has(item.id));
+  assert.equal(report.whatIf.totals.tokens, remaining.reduce((sum, item) => sum + item.tokens, 0));
+  assert.equal(report.whatIf.totals.bytes, remaining.reduce((sum, item) => sum + item.bytes, 0));
+  assert.equal(report.whatIf.totals.wallMs, maxEnd(remaining, ['hook', 'mcp']));
+  assert.equal(report.whatIf.totals.hookMs, maxEnd(remaining, ['hook']));
+  assert.equal(report.whatIf.totals.mcpMs, maxEnd(remaining, ['mcp']));
+  for (const kind of ['hook', 'mcp', 'memory', 'skill', 'agent']) {
+    assert.equal(
+      report.whatIf.totals.tokensByKind[kind],
+      remaining.filter((item) => item.kind === kind).reduce((sum, item) => sum + item.tokens, 0),
+    );
+  }
+});
+
+test('S10 read-only preserves fixture SHA-256 values and mtimes', () => {
+  assert.deepEqual(hashesAfter, hashesBefore);
+});
+
+async function assertFixtureFails(fixture, fileNeedle, problemNeedle) {
+  await assertRunFails(fixturePath(fixture), fileNeedle, problemNeedle);
+}
+
+async function assertRunFails(fixtureRoot, fileNeedle, problemNeedle) {
+  const run = await runCcStartup(fixtureRoot);
+  assert.equal(run.code, 2, `expected exit 2, stdout: ${run.stdout}, stderr: ${run.stderr}`);
+  assert.equal(run.stdout, '');
+  assert.equal(run.report, null);
+  assert.equal(run.html, null);
+  const lines = run.stderr.trim().split('\n');
+  assert.equal(lines.length, 1, run.stderr);
+  assert.ok(lines[0].includes(fileNeedle), `${lines[0]} does not name ${fileNeedle}`);
+  if (problemNeedle) assert.ok(lines[0].includes(problemNeedle), `${lines[0]} does not name ${problemNeedle}`);
+}
+
+function maxEnd(items, kinds) {
+  const value = items
+    .filter((item) => kinds.includes(item.kind) && item.ran === true && typeof item.endMs === 'number')
+    .reduce((max, item) => Math.max(max, item.endMs), 0);
+  return Math.round(value * 10) / 10;
+}
+
+function assertDescendingWithIdTies(cuts, key) {
+  for (let index = 1; index < cuts.length; index += 1) {
+    const previous = cuts[index - 1];
+    const current = cuts[index];
+    assert.ok(previous[key] > current[key] || (
+      previous[key] === current[key] && previous.id.localeCompare(current.id) < 0
+    ), `cut ranking is not descending with id ties at ${index}`);
+  }
+}
+
+function independentTools() {
+  return [
+    {
+      name: 'fixture_lookup',
+      description: 'Look up a fixture value.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          key: { type: 'string' },
+        },
+        required: ['key'],
+      },
+    },
+    {
+      name: 'fixture_write',
+      description: 'Write a fixture value.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          key: { type: 'string' },
+          value: { type: 'string' },
+        },
+        required: ['key', 'value'],
+      },
+    },
+    {
+      name: 'fixture_status',
+      description: 'Read fixture status.',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+      },
+    },
+  ];
+}
+
+function independentSchemaText(tool) {
+  return JSON.stringify({
+    name: tool.name,
+    description: tool.description,
+    input_schema: tool.inputSchema,
+  });
+}

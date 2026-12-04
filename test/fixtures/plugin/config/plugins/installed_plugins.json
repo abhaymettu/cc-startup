@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "plugins": {
+    "fixture-plugin": [
+      {
+        "installPath": "plugins/fixture-plugin"
+      }
+    ]
+  }
+}

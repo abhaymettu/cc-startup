@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "name": "plugin hook",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/plugin-hook.mjs"
+          }
+        ]
+      }
+    ]
+  }
+}

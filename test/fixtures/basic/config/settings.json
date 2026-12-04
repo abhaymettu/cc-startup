@@ -1,0 +1,41 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "name": "mid hook",
+            "command": "node ./hooks/sleep-hook.mjs mid 300",
+            "timeout": 5
+          },
+          {
+            "type": "prompt",
+            "name": "unsupported prompt hook"
+          }
+        ]
+      },
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "name": "missing command",
+            "command": "definitely-missing-cc-startup-command"
+          }
+        ]
+      },
+      {
+        "matcher": "^restart$",
+        "hooks": [
+          {
+            "type": "command",
+            "name": "filtered hook",
+            "command": "node ./hooks/sleep-hook.mjs filtered 1000"
+          }
+        ]
+      }
+    ]
+  }
+}

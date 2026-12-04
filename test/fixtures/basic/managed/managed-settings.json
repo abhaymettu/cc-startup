@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "name": "fast hook",
+            "command": "node ./hooks/sleep-hook.mjs fast 100",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
