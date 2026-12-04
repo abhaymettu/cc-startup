@@ -39,7 +39,7 @@ function startServer(server, { cwd, timeoutMs, profileStart, version }) {
     let stdoutBuffer = '';
     let initializeDone = false;
     let settled = false;
-    let killTimer = null;
+    let childClosed = false;
 
     const limit = timeoutMs ?? 30000;
     const timeout = setTimeout(() => {
@@ -52,6 +52,7 @@ function startServer(server, { cwd, timeoutMs, profileStart, version }) {
     child.stderr.on('data', (chunk) => stderrChunks.push(chunk));
     child.on('error', () => fail('spawn error'));
     child.on('close', () => {
+      childClosed = true;
       if (settled) return;
       fail(initializeDone ? 'exit before tools/list complete' : 'exit before initialize result');
     });
@@ -178,7 +179,6 @@ function startServer(server, { cwd, timeoutMs, profileStart, version }) {
           server.stderrTail = stderrTail();
           server.stderrBytes = stderrChunks.reduce((sum, chunk) => sum + chunk.length, 0);
         }
-        if (killTimer) clearTimeout(killTimer);
         resolve(server);
       });
     }
@@ -189,7 +189,7 @@ function startServer(server, { cwd, timeoutMs, profileStart, version }) {
     }
 
     async function terminate(target) {
-      if (!target || target.exitCode !== null || target.signalCode) return;
+      if (!target || childClosed || target.exitCode !== null || target.signalCode) return;
       signalProcessGroup(target, 'SIGTERM');
       const closed = await waitForClose(target, 2000);
       if (!closed) {
@@ -200,7 +200,7 @@ function startServer(server, { cwd, timeoutMs, profileStart, version }) {
 
     function waitForClose(target, milliseconds) {
       return new Promise((done) => {
-        if (target.exitCode !== null || target.signalCode) {
+        if (childClosed || target.exitCode !== null || target.signalCode) {
           done(true);
           return;
         }

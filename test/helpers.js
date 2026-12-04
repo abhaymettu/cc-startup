@@ -19,7 +19,14 @@ export async function copyFixture(name) {
   return destination;
 }
 
-export async function runCcStartup(fixtureRoot, { args = [], extraEnv = {}, timeoutMs = 15000 } = {}) {
+export async function runCcStartup(fixtureRoot, {
+  args = [],
+  extraEnv = {},
+  timeoutMs = 15000,
+  useDefaultCwd = false,
+  useEnvConfig = false,
+  useDefaultOut = false,
+} = {}) {
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'ccs-run-'));
   const outDir = path.join(temporary, 'out');
   const sentinelDir = path.join(temporary, 'sentinels');
@@ -36,12 +43,12 @@ export async function runCcStartup(fixtureRoot, { args = [], extraEnv = {}, time
     ...extraEnv,
   };
 
-  const result = await spawnProcess([
-    '--cwd', projectDir,
-    '--config-dir', configDir,
-    '--out', outDir,
-    ...args,
-  ], env, timeoutMs);
+  const cliArgs = [];
+  if (!useDefaultCwd) cliArgs.push('--cwd', projectDir);
+  if (!useEnvConfig) cliArgs.push('--config-dir', configDir);
+  if (!useDefaultOut) cliArgs.push('--out', outDir);
+  cliArgs.push(...args);
+  const result = await spawnProcess(cliArgs, env, timeoutMs, projectDir);
 
   const jsonPath = path.join(outDir, 'cc-startup.json');
   const htmlPath = path.join(outDir, 'cc-startup.html');
@@ -59,9 +66,10 @@ export async function runCcStartup(fixtureRoot, { args = [], extraEnv = {}, time
   };
 }
 
-async function spawnProcess(args, env, timeoutMs) {
+async function spawnProcess(args, env, timeoutMs, cwd) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [BIN, ...args], {
+      cwd,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
