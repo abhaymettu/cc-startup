@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+
 const tools = [
   {
     name: 'fixture_lookup',
@@ -32,6 +34,9 @@ const tools = [
   },
 ];
 
+const recordPath = process.env.CC_STARTUP_MCP_RECORD;
+record({ event: 'spawn', epoch: Date.now(), pid: process.pid, cwd: process.cwd() });
+
 const delay = Number(process.env.INITIALIZE_DELAY_MS || 0);
 let buffer = '';
 
@@ -48,6 +53,7 @@ process.stdin.on('data', (chunk) => {
 
 function handle(line) {
   const message = JSON.parse(line);
+  record({ event: 'message', epoch: Date.now(), message });
   if (message.method === 'initialize') {
     setTimeout(() => {
       send({
@@ -83,4 +89,9 @@ function handle(line) {
 
 function send(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
+}
+
+function record(value) {
+  if (!recordPath) return;
+  fs.appendFileSync(recordPath, `${JSON.stringify(value)}\n`, 'utf8');
 }
