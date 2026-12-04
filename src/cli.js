@@ -8,8 +8,7 @@ import { buildReport, formatCutList, markNotRun } from './report.js';
 import { runHooks } from './run-hooks.js';
 import { runMcpServers } from './run-mcp.js';
 import { applyTokenCounts } from './tokens.js';
-import { installInterruptCleanup } from './util.js';
-import { defaultManagedDir, expandHome, MalformedInputError, malformed } from './util.js';
+import { defaultManagedDir, expandHome, installInterruptCleanup, MalformedInputError, malformed } from './util.js';
 
 const VERSION = '0.1.0';
 
@@ -30,11 +29,14 @@ export async function runCli(argv, io = process) {
     return 0;
   }
 
+  let outDir = null;
   try {
     const home = process.env.HOME || os.homedir();
     const cwd = path.resolve(expandHome(options.cwd, home));
+    const cwdStat = await fs.stat(cwd).catch(() => null);
+    if (!cwdStat || !cwdStat.isDirectory()) malformed(cwd, '--cwd is not an existing directory');
     const configDir = path.resolve(expandHome(options.configDir || process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), home));
-    const outDir = path.resolve(expandHome(options.out || path.join(cwd, 'cc-startup-report'), home));
+    outDir = path.resolve(expandHome(options.out || path.join(cwd, 'cc-startup-report'), home));
     const managedDir = defaultManagedDir(process.env, process.platform);
 
     const discovery = await discoverAll({ cwd, configDir, managedDir, home });
@@ -85,6 +87,11 @@ export async function runCli(argv, io = process) {
   } catch (error) {
     if (error instanceof MalformedInputError) {
       io.stderr.write(`${error.message}\n`);
+      // A report left from an earlier run would read as this run's result.
+      if (outDir) {
+        await fs.rm(path.join(outDir, 'cc-startup.json'), { force: true });
+        await fs.rm(path.join(outDir, 'cc-startup.html'), { force: true });
+      }
       return 2;
     }
     io.stderr.write(`cc-startup: ${error && error.message ? error.message : String(error)}\n`);
@@ -145,7 +152,7 @@ function nonNegativeInteger(value, flag) {
 
 function positiveNumber(value, flag) {
   const number = Number(value);
-  if (!Number.isFinite(number) || number < 0) malformed('command line', `${flag} must be a non-negative number`);
+  if (!Number.isFinite(number) || number <= 0) malformed('command line', `${flag} must be a positive number`);
   return number;
 }
 
