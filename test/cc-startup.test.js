@@ -511,7 +511,7 @@ test('S7 flame chart has labels colors hatching escaping and light dark CSS', ()
     assert.ok(html.includes(text), text);
   }
   assert.ok(!/https?:\/\//u.test(html), 'HTML must not reference the network');
-  assert.ok(html.includes('url(#hatch-hook-before)'));
+  assert.match(html, /class="bar hatch"[^>]*><\/span><\/span><span class="value">[^<]*<span class="why">exit 127: command not found/u, 'a failed hook is hatched and its reason is text');
 
   const escaped = renderHtml({
     version: '0.1.0',
