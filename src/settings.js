@@ -208,6 +208,19 @@ export function shellWords(command) {
           i += 1;
           continue;
         }
+        if ((text[i] === '$' && (text[i + 1] === '(' || text[i + 1] === '{')) || text[i] === '`') {
+          // An expansion inside double quotes may hold quotes of its own.
+          let end;
+          if (text[i] === '`') {
+            end = i + 1;
+            while (end < text.length && text[end] !== '`') end += text[end] === '\\' ? 2 : 1;
+          } else {
+            end = expansionEnd(text, i + 1);
+          }
+          word += text.slice(i, end + 1);
+          i = end;
+          continue;
+        }
         if (text[i] === '\\' && i + 1 < text.length && '"\\$`'.includes(text[i + 1])) i += 1;
         word += text[i];
       }
@@ -289,7 +302,6 @@ export function hookLabel(command, depth = 0, isCommand = () => true) {
   let ambiguous = false;
   // Index in `words` where the current simple command starts: wrappers do not reach past `;`.
   let commandStart = 0;
-  const commandPosition = new Set();
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
     if (token.op) {
@@ -351,21 +363,18 @@ export function hookLabel(command, depth = 0, isCommand = () => true) {
       subcommandAt = words.length;
       continue;
     }
-    // The first word of a simple command is the program by shell grammar; only a word read after a
-    // wrapper (where an unknown flag may have taken a value) needs the command check.
-    if (prev === undefined) commandPosition.add(words.length);
     words.push(word);
     // A program that is not a wrapper (a `$SHELL` variable included) ends the names.
     if (!WRAPPERS.has(base(word))) programSeen = true;
     if (INTERPRETERS.test(base(word))) lastInterpreter = true;
     else if (SCRIPT_EXT.test(word)) lastInterpreter = false;
   }
-  const checked = new Set(words.filter((word, index) => commandPosition.has(index) || isCommand(word)));
-  const named = words.filter((word) => !(word.startsWith('$') && !word.includes('/')) && SAFE_LABEL.test(base(word)));
+  // Every name must resolve to a file or command that exists here: a word the lexer misreads (an
+  // argument, a flag value, a secret) never does, so it can never become a name.
+  const named = words.filter((word) => !(word.startsWith('$') && !word.includes('/')) && SAFE_LABEL.test(base(word)) && isCommand(word));
   const script = named.find((word) => SCRIPT_EXT.test(word));
   if (script) return base(script);
-  // A program name must be a command that exists here, so a misread argument never becomes a name.
-  const program = named.find((word) => !WRAPPERS.has(base(word)) && checked.has(word));
+  const program = named.find((word) => !WRAPPERS.has(base(word)));
   if (program) return base(program);
   const fromInner = inner.find((label) => label !== 'hook');
   if (fromInner) return fromInner;
@@ -377,20 +386,26 @@ function base(word) {
   return word.split('/').filter(Boolean).pop() || word;
 }
 
-// Relabel hooks named from their command so that a program label is a command that exists for
-// the hook: an executable on PATH, or a file at that path from the hook's cwd.
+// Relabel hooks named from their command so that every name is a file or command that exists for
+// the hook: a path from the hook's cwd (with `~`, `$HOME`, `$CLAUDE_PROJECT_DIR` and
+// `$CLAUDE_PLUGIN_ROOT` expanded) or an executable on PATH. A hook with no such word is named by
+// its position, `SessionStart hook <entry>.<hook>`.
 export function relabelHooks(hooks, { cwd, env = process.env }) {
   const dirs = String(env.PATH || '').split(path.delimiter).filter(Boolean);
-  const home = env.HOME || '';
-  const isCommand = (word) => {
-    if (word.includes('/')) {
-      const full = word.startsWith('~/') ? path.join(home, word.slice(2)) : path.resolve(cwd, word);
-      return isFile(full);
-    }
-    return dirs.some((dir) => isExecutable(path.join(dir, word)));
-  };
   for (const hook of hooks) {
-    if (AUTO_LABELLED.has(hook)) hook.name = hookLabel(hook.command, 0, isCommand);
+    if (!AUTO_LABELLED.has(hook)) continue;
+    const vars = { ...env, CLAUDE_PROJECT_DIR: cwd, ...(hook.pluginRoot ? { CLAUDE_PLUGIN_ROOT: hook.pluginRoot } : {}) };
+    const isCommand = (word) => {
+      const expanded = word
+        .replace(/^~(?=\/)/u, vars.HOME || '~')
+        .replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/gu, (match, name) => (Object.hasOwn(vars, name) ? vars[name] : match));
+      if (expanded.includes('$')) return false;
+      if (expanded.includes('/')) return isFile(path.resolve(cwd, expanded));
+      if (SCRIPT_EXT.test(expanded) && isFile(path.resolve(cwd, expanded))) return true;
+      return dirs.some((dir) => isExecutable(path.join(dir, expanded)));
+    };
+    const label = hookLabel(hook.command, 0, isCommand);
+    hook.name = label === 'hook' ? `SessionStart hook ${hook.entryIndex + 1}.${hook.hookIndex + 1}` : label;
   }
 }
 

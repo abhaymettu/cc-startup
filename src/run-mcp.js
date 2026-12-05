@@ -45,7 +45,7 @@ function startServer(server, { cwd, timeoutMs, profileStart, version }) {
     const limit = timeoutMs ?? 30000;
     const timeout = setTimeout(() => {
       fail('timeout');
-    }, Math.max(0, limit));
+    }, Math.min(Math.max(0, limit), 2 ** 31 - 1)); // setTimeout ceiling
     timeout.unref();
 
     child.stdin.on('error', () => {});
