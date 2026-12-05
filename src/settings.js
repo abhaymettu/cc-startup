@@ -154,7 +154,9 @@ function nonEmptyString(value) {
 
 const SCRIPT_EXT = /\.(?:py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl|php|lua)$/u;
 const WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'env', 'exec', 'command', 'nohup', 'time', 'timeout',
-  'python', 'python3', 'node', 'bun', 'deno', 'ruby', 'perl', 'npx', 'uvx', 'uv', 'run']);
+  'python', 'python3', 'node', 'bun', 'deno', 'ruby', 'perl', 'npx', 'uvx', 'uv']);
+// Subcommands that keep a wrapper's next word in command position (`uv run tool`).
+const WRAPPER_SUBCOMMANDS = { uv: new Set(['run', 'tool']), bun: new Set(['run', 'x']), deno: new Set(['run']) };
 
 const INTERPRETERS = /^(?:node|deno|bun|python[0-9.]*|ruby|perl|php)$/u;
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash']);
@@ -234,6 +236,10 @@ export function hookLabel(command, depth = 0) {
   let lastInterpreter = false;
   // After `sh -c CODE`, the words up to the next operator are `$0`, `$1`, ...: data, never names.
   let shellArgs = false;
+  // Once a simple command's program word is read, its other words are arguments: only a script
+  // file among them can name the hook.
+  let programSeen = false;
+  let subcommandAt = -1;
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
     if (token.op) {
@@ -242,6 +248,7 @@ export function hookLabel(command, depth = 0) {
       if (/^[;&|()]/u.test(token.op)) {
         lastInterpreter = false;
         shellArgs = false;
+        programSeen = false;
       }
       if (/^[<>]/u.test(token.op) && tokens[i + 1] && tokens[i + 1].word !== undefined) i += 1;
       continue;
@@ -254,7 +261,7 @@ export function hookLabel(command, depth = 0) {
     // flag arguments (`-W ignore`, `-pe '...'`) are skipped.
     if (lastInterpreter && !word.startsWith('-') && !SCRIPT_EXT.test(word)) continue;
     // A wrapper flag that takes a value (`env -u NAME`, `timeout -k 5s`): the value is never a name.
-    if (prevBase && WRAPPER_VALUE_FLAGS[prevBase]?.has(word.split('=')[0]) && !word.includes('=')) {
+    if (prevBase && Object.hasOwn(WRAPPER_VALUE_FLAGS, prevBase) && WRAPPER_VALUE_FLAGS[prevBase].has(word) && !programSeen) {
       i += 1;
       continue;
     }
@@ -269,7 +276,14 @@ export function hookLabel(command, depth = 0) {
       continue;
     }
     if (word === '' || word.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/u.test(word) || DURATION.test(word)) continue;
+    if (programSeen && !SCRIPT_EXT.test(word)) continue;
+    if (prevBase && subcommandAt !== words.length && Object.hasOwn(WRAPPER_SUBCOMMANDS, prevBase) && WRAPPER_SUBCOMMANDS[prevBase].has(word)) {
+      subcommandAt = words.length;
+      continue;
+    }
     words.push(word);
+    // A program that is not a wrapper, or one hidden behind a variable (`$SHELL`), ends the names.
+    if (!WRAPPERS.has(base(word)) || (word.startsWith('$') && !word.includes('/'))) programSeen = true;
     if (INTERPRETERS.test(base(word))) lastInterpreter = true;
     else if (SCRIPT_EXT.test(word)) lastInterpreter = false;
   }

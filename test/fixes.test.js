@@ -713,3 +713,19 @@ test('C81 C101 C96 V22 clustered shell -c flags hide positional words; keep chom
   assert.equal(desc('|\n\n'), '');
   assert.equal(desc('|-\n\n'), '');
 });
+
+test('C81 C101 V23 only a command word or a script file names a hook, never an argument', async () => {
+  const { hookLabel } = await import('../src/settings.js');
+  const cases = [
+    ['./scripts/run skliveABCXY', 'run'],
+    [`$SHELL -c 'true "$1"' sh skliveDDDDD`, 'hook'],
+    ['${TOOL} skliveDDDDD', 'hook'],
+    ['"$HOME/bin/tool" skliveDDDDD', 'tool'],
+    ['uv run tool skliveDDDDD', 'tool'],
+    ['toString --check', 'toString'],
+    ['constructor x', 'constructor'],
+    ['"che\\\nck.py" arg', 'check.py'],
+    [`sh -c 'true' sh skliveDDDDD\ncheck.py`, 'check.py'],
+  ];
+  for (const [command, label] of cases) assert.equal(hookLabel(command), label, command);
+});
