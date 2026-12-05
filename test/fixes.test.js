@@ -9,7 +9,7 @@ import { countTokens } from '@anthropic-ai/tokenizer';
 import { BIN, runCcStartup, TIMING_SLACK_MS } from './helpers.js';
 
 async function makeFixture(files) {
-  const root = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'ccs-fix-')), 'fixture');
+  const root = path.join(await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'ccs-fix-'))), 'fixture');
   for (const dir of ['config', 'project', 'managed']) await fs.mkdir(path.join(root, dir), { recursive: true });
   for (const [rel, content] of Object.entries(files)) {
     const file = path.join(root, rel);

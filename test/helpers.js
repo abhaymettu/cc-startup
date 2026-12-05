@@ -11,6 +11,21 @@ export const BIN = path.join(REPO_ROOT, 'bin', 'cc-startup.js');
 // Extra allowance for upper timing bounds on a loaded machine: 20 times the median cost of
 // spawning `sh -c true`, measured once per test process. On an idle box this is tens of ms;
 // lower bounds stay strict. CC_STARTUP_TEST_SLACK_MS overrides it.
+// The fixture hook's sentinel cannot see its own `sh` and `perl` start before the start stamp or
+// its file writes after the end stamp. On a loaded runner those process starts cost hundreds of
+// ms, so C77 allows 20 times their median measured cost (capped like TIMING_SLACK_MS).
+export const SENTINEL_OVERHEAD_MS = (() => {
+  if (process.env.CC_STARTUP_TEST_SLACK_MS) return Number(process.env.CC_STARTUP_TEST_SLACK_MS);
+  const samples = [];
+  for (let i = 0; i < 7; i += 1) {
+    const start = performance.now();
+    spawnSync('/bin/sh', ['-c', "perl -MTime::HiRes=time -e 1; perl -MTime::HiRes=time -e 1"]);
+    samples.push(performance.now() - start);
+  }
+  samples.sort((a, b) => a - b);
+  return Math.min(1000, Math.round(20 * samples[3]));
+})();
+
 export const TIMING_SLACK_MS = (() => {
   if (process.env.CC_STARTUP_TEST_SLACK_MS) return Number(process.env.CC_STARTUP_TEST_SLACK_MS);
   const samples = [];
@@ -29,7 +44,8 @@ export function fixturePath(name) {
 }
 
 export async function copyFixture(name) {
-  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'ccs-fixture-'));
+  // realpath: on macOS the temp dir is behind the /var -> /private/var link, and children see the real path.
+  const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'ccs-fixture-')));
   const destination = path.join(temporary, 'fixture');
   await fs.cp(fixturePath(name), destination, { recursive: true });
   return destination;
@@ -45,7 +61,7 @@ export async function runCcStartup(fixtureRoot, {
   processCwd = null,
   clearConfigEnv = false,
 } = {}) {
-  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'ccs-run-'));
+  const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'ccs-run-')));
   const outDir = path.join(temporary, 'out');
   const sentinelDir = path.join(temporary, 'sentinels');
   const projectDir = path.join(fixtureRoot, 'project');

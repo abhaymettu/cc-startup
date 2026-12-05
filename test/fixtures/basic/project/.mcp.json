@@ -3,7 +3,7 @@
     "fixture-tools": {
       "command": "node",
       "args": [
-        "./mcp-server.js"
+        "./mcp-server.mjs"
       ],
       "env": {
         "INITIALIZE_DELAY_MS": "${CC_STARTUP_TEST_SERVER_DELAY:-1200}"
@@ -16,13 +16,13 @@
     "disabled-server": {
       "command": "node",
       "args": [
-        "./mcp-server.js"
+        "./mcp-server.mjs"
       ]
     },
     "dropped-server": {
       "command": "node",
       "args": [
-        "./mcp-server.js"
+        "./mcp-server.mjs"
       ]
     },
     "failing-server": {

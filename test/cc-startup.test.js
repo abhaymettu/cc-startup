@@ -21,6 +21,7 @@ import {
   readSentinel,
   runCcStartup,
   sentinelNames,
+  SENTINEL_OVERHEAD_MS,
   TIMING_SLACK_MS,
 } from './helpers.js';
 
@@ -644,7 +645,8 @@ test('C77 S10 differential testing matches sentinel timestamps token counts and 
     const sentinel = await readSentinel(basicRun.sentinelDir, sentinelName);
     const reported = item.endMs - item.startMs;
     const owned = sentinel.end - sentinel.start;
-    assert.ok(Math.abs(reported - owned) <= 150 + TIMING_SLACK_MS, `${hookName}: reported ${reported}, sentinel ${owned} (slack ${TIMING_SLACK_MS})`);
+    assert.ok(reported >= owned, `${hookName}: reported ${reported} is shorter than its own sentinel span ${owned}`);
+    assert.ok(reported - owned <= 150 + SENTINEL_OVERHEAD_MS, `${hookName}: reported ${reported}, sentinel ${owned} (overhead ${SENTINEL_OVERHEAD_MS})`);
   }
 
   const projectMemory = await fs.readFile(path.join(basicFixture, 'project', 'CLAUDE.md'), 'utf8');
@@ -879,7 +881,7 @@ test('C41 S3 MCP servers start with hooks using independent sentinel epochs', as
     mcpServers: {
       recording: {
         command: process.execPath,
-        args: ['./recording-server.js'],
+        args: ['./recording-server.mjs'],
         env: { CC_STARTUP_MCP_RECORD: recordPath },
       },
     },
@@ -925,7 +927,7 @@ test('C48 S3 failing server stderr tail is exactly the last 500 bytes', async ()
     mcpServers: {
       stderr: {
         command: process.execPath,
-        args: ['./recording-server.js'],
+        args: ['./recording-server.mjs'],
         env: { CC_STARTUP_WRITE_STDERR: '1' },
       },
     },
@@ -990,8 +992,8 @@ test('C24 S2 disabled project MCP servers win over enabled lists and enable all'
   });
   await writeJson(path.join(copy, 'project', '.mcp.json'), {
     mcpServers: {
-      conflict: { command: process.execPath, args: ['./recording-server.js'] },
-      'all-only': { command: process.execPath, args: ['./recording-server.js'] },
+      conflict: { command: process.execPath, args: ['./recording-server.mjs'] },
+      'all-only': { command: process.execPath, args: ['./recording-server.mjs'] },
     },
   });
   const run = await runCcStartup(copy, { args: ['--no-run'] });
@@ -1009,7 +1011,7 @@ test('C28 C42 S2 MCP variable expansion applies to command args and env', async 
     mcpServers: {
       expansion: {
         command: '${CC_STARTUP_TEST_NODE}',
-        args: ['./recording-server.js', '${CC_STARTUP_TEST_ARG}', '${CC_STARTUP_TEST_ARG_MISSING:-arg-default}'],
+        args: ['./recording-server.mjs', '${CC_STARTUP_TEST_ARG}', '${CC_STARTUP_TEST_ARG_MISSING:-arg-default}'],
         env: {
           CC_STARTUP_MCP_RECORD: recordPath,
           CC_STARTUP_ENV_VALUE: '${CC_STARTUP_TEST_ENV}',
@@ -1207,7 +1209,7 @@ test('C46 S3 SIGKILL escalates after SIGTERM for a server that ignores terminati
     mcpServers: {
       trap: {
         command: process.execPath,
-        args: ['./recording-server.js'],
+        args: ['./recording-server.mjs'],
         env: {
           CC_STARTUP_MCP_RECORD: recordPath,
           CC_STARTUP_TRAP_TERM: '1',
