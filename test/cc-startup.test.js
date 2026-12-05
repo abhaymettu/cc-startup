@@ -8,7 +8,8 @@ import { renderHtml } from '../src/html.js';
 import { formatCutList } from '../src/report.js';
 import { countTokens } from '@anthropic-ai/tokenizer';
 import { countTokens as reusedCountTokens } from '../src/tokens.js';
-import { hookLabel } from '../src/settings.js';
+import { extractSessionHooks, hookLabel } from '../src/settings.js';
+import { extractImports } from '../src/memory.js';
 import { runHooks } from '../src/run-hooks.js';
 import { runMcpServers } from '../src/run-mcp.js';
 import { claudeJsonPath, defaultManagedDir } from '../src/util.js';
@@ -39,8 +40,10 @@ before(async () => {
   assert.ok(basicRun.report, 'basic fixture did not write a JSON report');
 });
 
-test('C1 C2 C4 C7 S1 command line writes reports and prints ranked cut list', () => {
+test('C1 C2 C4 C7 C111 S1 command line writes reports and prints ranked cut list', () => {
   assert.match(basicRun.stdout, /^cc-startup: wall \d+(?:\.\d)? ms, \d+ approximate tokens\n/u);
+  assert.match(basicRun.stdout, /\nTime cuts \(ms\):\n/u);
+  assert.match(basicRun.stdout, /\nPlugin cuts \(approximate tokens, longest hook or server ms\):\n/u);
   assert.match(basicRun.stdout, /\n1\. \d+(?:\.\d)?  hook  slow hook  project\n/u);
   assert.match(basicRun.stdout, /\nToken cuts \(approximate tokens\):\n/u);
   assert.match(basicRun.stdout, /\n1\. 110  mcp  fixture-tools  project\n/u);
@@ -50,7 +53,10 @@ test('C1 C2 C4 C7 S1 command line writes reports and prints ranked cut list', ()
   assert.equal(path.basename(basicRun.htmlPath), 'cc-startup.html');
 });
 
-test('C5 C6 C7 S1 defaults use process cwd CLAUDE_CONFIG_DIR and the cwd report directory', async () => {
+test('C5 C6 C7 C107 S1 defaults use process cwd CLAUDE_CONFIG_DIR and the cwd report directory', async () => {
+  // C107: npx runs the package bin, which must be a node script, from the project directory.
+  const packageJson = JSON.parse(await fs.readFile('package.json', 'utf8'));
+  assert.match(await fs.readFile(packageJson.bin['cc-startup'], 'utf8'), /^#!\/usr\/bin\/env node\n/u);
   const copy = await copyFixture('malformed/bad-hooks');
   await fs.writeFile(path.join(copy, 'config', 'settings.json'), '{}\n');
   const run = await runCcStartup(copy, {
@@ -555,7 +561,9 @@ test('C3 C80 C90 S8 profiler leaves every fixture file unchanged', () => {
   assert.deepEqual(hashesAfter, hashesBefore);
 });
 
-test('C70 C71 C72 C73 S9 package metadata matches the distribution contract', async () => {
+test('C70 C71 C72 C73 C108 C113 S9 package metadata matches the distribution contract', async () => {
+  assert.match(await fs.readFile('LICENSE', 'utf8'), /^MIT License\n/u);
+  assert.match(await fs.readFile('README.md', 'utf8'), /MIT\.?\s*$/u);
   const packageJson = JSON.parse(await fs.readFile('package.json', 'utf8'));
   const lock = JSON.parse(await fs.readFile('package-lock.json', 'utf8'));
   assert.equal(packageJson.name, 'cc-startup');
@@ -1396,3 +1404,202 @@ async function assertProcessGone(pid, timeoutMs) {
     await delay(50);
   }
 }
+
+test('C109 S10 --no-run still counts memory, skill and agent tokens without starting anything', async () => {
+  const run = await runCcStartup(basicFixture, { args: ['--no-run'] });
+  assert.equal(run.code, 0, run.stderr);
+  assert.deepEqual(await sentinelNames(run.sentinelDir), []);
+  for (const kind of ['memory', 'skill', 'agent']) {
+    const counted = run.report.items.filter((item) => item.kind === kind && !item.skipped && item.tokens > 0);
+    assert.ok(counted.length > 0, `${kind} items counted under --no-run`);
+    assert.equal(run.report.totals.tokensByKind[kind], counted.reduce((sum, item) => sum + item.tokens, 0), kind);
+  }
+  for (const item of run.report.items.filter((entry) => entry.kind === 'hook' || entry.kind === 'mcp')) {
+    assert.notEqual(item.ran, true, item.id);
+  }
+});
+
+test('C110 S4 only memory, skill, agent, hook and MCP items carry tokens, never built-in tools or slash commands', () => {
+  const allowed = new Set(['memory', 'skill', 'agent', 'hook', 'mcp']);
+  for (const item of basicRun.report.items) assert.ok(allowed.has(item.kind), `unexpected item kind ${item.kind}`);
+  for (const kind of Object.keys(basicRun.report.totals.tokensByKind)) assert.ok(allowed.has(kind), `unexpected token kind ${kind}`);
+  const itemSum = basicRun.report.items.reduce((sum, item) => sum + (item.skipped ? 0 : item.tokens || 0), 0);
+  assert.equal(basicRun.report.totals.tokens, itemSum);
+});
+
+test('C59 S5 plugin lines print ms without brackets and leave ms off at 0', () => {
+  const stdout = formatCutList({
+    totals: { wallMs: 1, tokens: 1 },
+    cuts: {
+      time: [],
+      token: [],
+      plugin: [
+        { source: 'plugin:timed', tokens: 30, items: 3, ms: 59.3 },
+        { source: 'plugin:static', tokens: 20, items: 2, ms: 0 },
+      ],
+    },
+  }, '/tmp/cc-startup.html');
+  const lines = numberedCutLines(stdout, 'Plugin cuts (approximate tokens, longest hook or server ms):', 'HTML:');
+  assert.deepEqual(lines, ['1. 30  timed  3 items  59.3 ms', '2. 20  static  2 items']);
+});
+
+test('C61 C116 S6 a malformed plugin.json exits 2 naming the file', async () => {
+  const cases = [
+    ['{\n', 'invalid JSON'],
+    ['[]\n', 'top level is not an object'],
+    ['{"hooks": 3}\n', 'hooks is neither an object nor a path'],
+    ['{"mcpServers": [1]}\n', 'mcpServers is neither an object nor a path'],
+  ];
+  for (const [text, problem] of cases) {
+    const copy = await copyFixture('plugin');
+    const manifestDir = path.join(copy, 'config', 'plugins', 'fixture-plugin', '.claude-plugin');
+    await fs.mkdir(manifestDir, { recursive: true });
+    await fs.writeFile(path.join(manifestDir, 'plugin.json'), text);
+    await assertRunFails(copy, 'plugin.json', problem);
+  }
+});
+
+test('C82 S2 deduplication is per plugin root, with settings as its own scope', async () => {
+  const copy = await copyFixture('plugin');
+  const sentinel = path.join(copy, 'scope-runs.txt');
+  const command = `echo run >> '${sentinel}'; echo scope context`;
+  const entry = { hooks: [{ type: 'command', command }] };
+  const settingsPath = path.join(copy, 'config', 'settings.json');
+  const settings = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
+  await writeJson(settingsPath, { ...settings, hooks: { SessionStart: [entry, entry] } });
+  const hooksPath = path.join(copy, 'config', 'plugins', 'fixture-plugin', 'hooks', 'hooks.json');
+  await writeJson(hooksPath, { hooks: { SessionStart: [entry, entry] } });
+  const run = await runCcStartup(copy);
+  assert.equal(run.code, 0, run.stderr);
+  const hooks = run.report.items.filter((item) => item.kind === 'hook' && item.command === command);
+  const ran = hooks.filter((item) => item.ran === true);
+  assert.deepEqual(ran.map((item) => item.source).sort(), ['plugin:fixture-plugin', 'user']);
+  assert.equal(hooks.filter((item) => item.skipped === 'duplicate').length, 2);
+  assert.equal((await fs.readFile(sentinel, 'utf8')).trim().split('\n').length, 2, 'vacuous-truth guard: once per scope');
+});
+
+test('C31 S2 a stray SKILL.md at the user or project skills root never hides the skills below it', async () => {
+  for (const rootOf of [(copy) => path.join(copy, 'config', 'skills'), (copy) => path.join(copy, 'project', '.claude', 'skills')]) {
+    const copy = await copyFixture('malformed/bad-hooks');
+    await fs.writeFile(path.join(copy, 'config', 'settings.json'), '{}\n');
+    const root = rootOf(copy);
+    for (const name of ['alpha', 'beta']) {
+      await fs.mkdir(path.join(root, name), { recursive: true });
+      await fs.writeFile(path.join(root, name, 'SKILL.md'), `---\nname: ${name}\ndescription: ${name} skill\n---\nbody\n`);
+    }
+    await fs.writeFile(path.join(root, 'SKILL.md'), '---\nname: stray\ndescription: stray\n---\n');
+    const run = await runCcStartup(copy, { args: ['--no-run'] });
+    assert.equal(run.code, 0, run.stderr);
+    const skills = run.report.items.filter((item) => item.kind === 'skill').map((item) => item.name).sort();
+    assert.deepEqual(skills, ['alpha', 'beta']);
+    assert.equal(run.report.totals.tokensByKind.skill, countTokens('alpha: alpha skill') + countTokens('beta: beta skill'));
+  }
+});
+
+test('C10 S3 a hook with no timeout of its own gets the 60 s default, never its entry timeout', () => {
+  const { hooks } = extractSessionHooks({
+    SessionStart: [{ timeout: 1, hooks: [{ type: 'command', command: 'true' }, { type: 'command', command: 'false', timeout: 5 }] }],
+  }, { file: 'settings.json', source: 'user' });
+  assert.equal(hooks[0].timeoutMs, null);
+  assert.equal(hooks[1].timeoutMs, 5000);
+});
+
+test('C21 C117 S2 a plugin.json hooks, mcpServers, skills or agents path outside the plugin exits 2', async () => {
+  for (const key of ['hooks', 'mcpServers', 'skills', 'agents']) {
+    const copy = await copyFixture('plugin');
+    const manifestDir = path.join(copy, 'config', 'plugins', 'fixture-plugin', '.claude-plugin');
+    await fs.mkdir(manifestDir, { recursive: true });
+    await writeJson(path.join(manifestDir, 'plugin.json'), { [key]: '../outside' });
+    await assertRunFails(copy, 'plugin.json', `${key} path is outside the plugin`);
+  }
+});
+
+test('C21 C31 S2 a SKILL.md directly in the plugin default skills dir never hides skills/*/SKILL.md', async () => {
+  const copy = await copyFixture('plugin');
+  const skillsDir = path.join(copy, 'config', 'plugins', 'fixture-plugin', 'skills');
+  await fs.writeFile(path.join(skillsDir, 'SKILL.md'), '---\nname: stray\ndescription: stray\n---\n');
+  const run = await runCcStartup(copy, { args: ['--no-run'] });
+  assert.equal(run.code, 0, run.stderr);
+  const skills = run.report.items.filter((item) => item.kind === 'skill' && item.source === 'plugin:fixture-plugin').map((item) => item.name);
+  assert.deepEqual(skills, ['plugin-skill']);
+});
+
+test('C21 S2 a plugin.json skills path may still name a single skill directory', async () => {
+  const copy = await copyFixture('plugin');
+  const pluginDir = path.join(copy, 'config', 'plugins', 'fixture-plugin');
+  await fs.mkdir(path.join(pluginDir, '.claude-plugin'), { recursive: true });
+  await fs.mkdir(path.join(pluginDir, 'solo'), { recursive: true });
+  await fs.writeFile(path.join(pluginDir, 'solo', 'SKILL.md'), '---\nname: solo\ndescription: one skill\n---\n');
+  await writeJson(path.join(pluginDir, '.claude-plugin', 'plugin.json'), { skills: './solo' });
+  const run = await runCcStartup(copy, { args: ['--no-run'] });
+  assert.equal(run.code, 0, run.stderr);
+  const skills = run.report.items.filter((item) => item.kind === 'skill' && item.source === 'plugin:fixture-plugin').map((item) => item.name).sort();
+  assert.deepEqual(skills, ['plugin-skill', 'solo']);
+});
+
+test('C30 C118 S2 code spans close only on an equal backtick run and fences only on an equal or longer run', () => {
+  assert.deepEqual(extractImports('``a`b @inside.md`` then @outside.md'), ['outside.md']);
+  assert.deepEqual(extractImports('`` @open.md ` still open'), ['open.md']);
+  assert.deepEqual(extractImports('````\n```\n@fenced.md\n````\n@after.md'), ['after.md']);
+  assert.deepEqual(extractImports('```\n@fenced.md\n``` not a close\n@still.md\n```\n@after.md'), ['after.md']);
+});
+
+test('C42 S3 MCP stdout split inside a UTF-8 character still decodes the tool schema exactly', async () => {
+  const script = `
+    const description = 'caf\\u00e9 \\u{1F600} \\u00fc';
+    process.stdin.on('data', (chunk) => {
+      for (const line of chunk.toString('utf8').split('\\n').filter(Boolean)) {
+        const message = JSON.parse(line);
+        if (message.method === 'initialize') {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 's', version: '1' } } }) + '\\n');
+        } else if (message.method === 'tools/list') {
+          const bytes = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: [{ name: 't', description, inputSchema: { type: 'object' } }] } }) + '\\n');
+          const cut = bytes.indexOf(0xa9);
+          process.stdout.write(bytes.subarray(0, cut));
+          setTimeout(() => process.stdout.write(bytes.subarray(cut)), 50);
+        }
+      }
+    });`;
+  const [server] = await runMcpServers([{
+    kind: 'mcp', source: 'user', name: 'split', command: process.execPath, args: ['-e', script], env: {},
+  }], { cwd: projectDir, profileStart: performance.now(), version: '0.1.0', timeoutMs: 5000 });
+  assert.equal(server.ran, true, server.reason);
+  assert.equal(server._tools[0].description, 'café \u{1F600} ü');
+});
+
+test('C3 S8 a symlink planted at a report path is replaced, never written through', async () => {
+  const copy = await copyFixture('malformed/bad-hooks');
+  await fs.writeFile(path.join(copy, 'config', 'settings.json'), '{}\n');
+  const outDir = path.join(copy, 'planted-out');
+  const victim = path.join(copy, 'victim.txt');
+  await fs.mkdir(outDir);
+  await fs.writeFile(victim, 'keep me\n');
+  await fs.symlink(victim, path.join(outDir, 'cc-startup.json'));
+  await fs.symlink(victim, path.join(outDir, 'cc-startup.html'));
+  const run = await runCcStartup(copy, { args: ['--no-run', '--out', outDir] });
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(await fs.readFile(victim, 'utf8'), 'keep me\n');
+  assert.ok(!(await fs.lstat(path.join(outDir, 'cc-startup.json'))).isSymbolicLink());
+  assert.ok(JSON.parse(await fs.readFile(path.join(outDir, 'cc-startup.json'), 'utf8')).totals);
+});
+
+test('C30 C118 S2 a code span may cross line endings within a paragraph, never a blank line', () => {
+  assert.deepEqual(extractImports('see `a\n@inside.md b` then\n@outside.md'), ['outside.md']);
+  assert.deepEqual(extractImports('see `a\n\n@para.md b` x'), ['para.md']);
+});
+
+test('C31 C32 C119 C120 S2 a nameless skill is named by its directory; a nameless agent is not loaded', async () => {
+  const copy = await copyFixture('malformed/bad-hooks');
+  await fs.writeFile(path.join(copy, 'config', 'settings.json'), '{}\n');
+  await fs.mkdir(path.join(copy, 'config', 'skills', 'dir-named'), { recursive: true });
+  await fs.writeFile(path.join(copy, 'config', 'skills', 'dir-named', 'SKILL.md'), '---\ndescription: a skill\n---\n');
+  await fs.mkdir(path.join(copy, 'config', 'agents'), { recursive: true });
+  await fs.writeFile(path.join(copy, 'config', 'agents', 'nameless.md'), '---\ndescription: an agent\n---\n');
+  const run = await runCcStartup(copy, { args: ['--no-run'] });
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(findItem(run.report, 'skill', 'dir-named').tokens, countTokens('dir-named: a skill'));
+  const agent = findItem(run.report, 'agent', 'nameless');
+  assert.equal(agent.tokens, 0);
+  assert.equal(agent.note, 'no name');
+  assert.equal(run.report.totals.tokensByKind.agent || 0, 0);
+});

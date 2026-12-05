@@ -23,7 +23,7 @@ npx github:abhaymettu/cc-startup
 | Skill and agent tokens | the frontmatter `name: description` line, which is what the listing loads |
 | Hook output tokens | stdout, or `hookSpecificOutput.additionalContext`, as Claude Code injects it |
 
-Sources match what Claude Code loads: managed, user, project and local settings; `~/.claude.json` and approved `.mcp.json` servers; enabled plugins with their hooks, servers, skills and agents. An identical hook command runs once and a file reached twice through a symlink counts once, as in Claude Code.
+Sources match what Claude Code loads: managed, user, project and local settings; `~/.claude.json` and approved `.mcp.json` servers; enabled plugins with their hooks, servers, skills and agents. An identical hook command from the same plugin, or from settings, runs once and a file reached twice through a symlink counts once, as in Claude Code.
 
 ## The cut list
 
@@ -66,7 +66,7 @@ It never writes to settings, CLAUDE.md, skills, plugins or MCP config. It writes
 
 It does run your SessionStart hooks and stdio MCP servers, exactly as a session start would, so their side effects happen once more. `--no-run` skips them and still counts every static token.
 
-Malformed input stops it: invalid JSON in any settings or MCP file, a hook with no command, a bad matcher regex, or an unset `${VAR}` in a server config exits 2 with the file named. It never reports a broken config as zero. A hook or server that fails at runtime stays on the chart, hatched, with the reason in text, and is listed under `Failed` on stdout.
+Malformed input stops it: invalid JSON in any settings, MCP or plugin file (`plugin.json` included), a hook with no command, a bad matcher regex, or an unset `${VAR}` in a server config exits 2 with the file named. It never reports a broken config as zero. A hook or server that fails at runtime stays on the chart, hatched, with the reason in text, and is listed under `Failed` on stdout.
 
 A hook is named by its script or program, never by an argument: the name must be a file or command that exists, else the hook shows as `SessionStart hook 1.2`. Server error messages are not shown, only their code, so the chart is safe to post.
 

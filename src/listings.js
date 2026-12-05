@@ -6,7 +6,11 @@ export async function discoverListings({ configDir, cwd, plugins }) {
   const skillRoots = [
     { dir: path.join(configDir, 'skills'), source: 'user' },
     { dir: path.join(cwd, '.claude', 'skills'), source: 'project' },
-    ...plugins.flatMap((plugin) => plugin.skillsDirs.map((dir) => ({ dir, source: `plugin:${plugin.name}` }))),
+    ...plugins.flatMap((plugin) => plugin.skillsDirs.map((dir) => ({
+      dir,
+      source: `plugin:${plugin.name}`,
+      mayBeSkillDir: Boolean(plugin.singleSkillDirs && plugin.singleSkillDirs.has(dir)),
+    }))),
   ];
   const agentRoots = [
     { dir: path.join(configDir, 'agents'), source: 'user' },
@@ -14,14 +18,15 @@ export async function discoverListings({ configDir, cwd, plugins }) {
     ...plugins.flatMap((plugin) => plugin.agentsDirs.map((dir) => ({ dir, source: `plugin:${plugin.name}` }))),
   ];
 
-  for (const root of skillRoots) items.push(...await discoverSkills(root.dir, root.source));
+  for (const root of skillRoots) items.push(...await discoverSkills(root.dir, root.source, Boolean(root.mayBeSkillDir)));
   for (const root of agentRoots) items.push(...await discoverAgents(root.dir, root.source));
   return { items };
 }
 
-async function discoverSkills(root, source) {
-  // A path that is itself a skill directory holds SKILL.md directly.
-  const direct = await readTextFile(path.join(root, 'SKILL.md'), { allowNotFile: true });
+async function discoverSkills(root, source, mayBeSkillDir) {
+  // Only a plugin.json skills path may name a single skill directory holding SKILL.md directly;
+  // the user and project roots hold `*/SKILL.md` only, so a stray SKILL.md there is ignored.
+  const direct = mayBeSkillDir ? await readTextFile(path.join(root, 'SKILL.md'), { allowNotFile: true }) : null;
   if (typeof direct === 'string') {
     return [listingItem({ kind: 'skill', source, fallbackName: path.basename(root), file: path.join(root, 'SKILL.md'), text: direct })];
   }
@@ -73,13 +78,16 @@ function listingItem({ kind, source, fallbackName, file, text }) {
   const frontmatter = parseFrontmatter(text);
   const name = frontmatter.name || fallbackName;
   const hasDescription = typeof frontmatter.description === 'string' && frontmatter.description.length > 0;
-  const contextText = hasDescription ? `${name}: ${frontmatter.description}` : '';
+  // Claude Code names a skill by its directory when `name` is absent, but does not load an agent without one.
+  const missingName = kind === 'agent' && !frontmatter.name;
+  const note = !hasDescription ? 'no description' : missingName ? 'no name' : undefined;
+  const contextText = note ? '' : `${name}: ${frontmatter.description}`;
   return {
     kind,
     source,
     name,
     path: file,
-    note: hasDescription ? undefined : 'no description',
+    note,
     bytes: 0,
     tokens: 0,
     _content: contextText,

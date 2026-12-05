@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
+import { StringDecoder } from 'node:string_decoder';
 import { roundMs, trackChild } from './util.js';
 
 export async function runMcpServers(servers, { cwd, timeoutMs = null, profileStart, version }) {
@@ -38,6 +39,8 @@ function startServer(server, { cwd, timeoutMs, profileStart, version }) {
     const stderrChunks = [];
     let nextId = 1;
     let stdoutBuffer = '';
+    // Pipe chunks can end inside a multi-byte character; the decoder holds the partial bytes for the next chunk.
+    const stdoutDecoder = new StringDecoder('utf8');
     let initializeDone = false;
     let settled = false;
     let childClosed = false;
@@ -93,7 +96,7 @@ function startServer(server, { cwd, timeoutMs, profileStart, version }) {
 
     function handleStdout(chunk) {
       if (settled) return;
-      stdoutBuffer += chunk.toString('utf8');
+      stdoutBuffer += stdoutDecoder.write(chunk);
       for (;;) {
         const newline = stdoutBuffer.indexOf('\n');
         if (newline === -1) return;
@@ -238,9 +241,12 @@ function signalProcessGroup(child, signal) {
   try {
     process.kill(-child.pid, signal);
   } catch {
+    // No process group (already reaped, or not a group leader): signal the child alone.
     try {
       child.kill(signal);
     } catch {
+      // Best effort during shutdown: the child already exited, so there is nothing left to signal.
+      return false;
     }
   }
 }

@@ -75,8 +75,8 @@ export async function runCli(argv, io = process) {
     await fs.mkdir(outDir, { recursive: true });
     const jsonPath = path.join(outDir, 'cc-startup.json');
     const htmlPath = path.join(outDir, 'cc-startup.html');
-    await fs.writeFile(jsonPath, json, 'utf8');
-    await fs.writeFile(htmlPath, html, 'utf8');
+    await writeReportFile(jsonPath, json);
+    await writeReportFile(htmlPath, html);
 
     if (options.json) {
       io.stdout.write(json);
@@ -163,4 +163,11 @@ function positiveNumber(value, flag) {
 
 function usage() {
   return 'Usage: npx cc-startup [--cwd DIR] [--config-dir DIR] [--out DIR] [--what-if N] [--no-run] [--timeout-ms MS] [--json]';
+}
+
+// Remove whatever sits at a report path first (a symlink included) and create the file exclusively,
+// so a planted link can never redirect the write outside --out.
+async function writeReportFile(file, text) {
+  await fs.rm(file, { force: true });
+  await fs.writeFile(file, text, { encoding: 'utf8', flag: 'wx' });
 }
