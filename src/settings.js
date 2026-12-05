@@ -179,7 +179,8 @@ const WRAPPER_FLAGS = {
   dash: SHELL_FLAGS,
   env: { value: ['-u', '--unset', '-C', '--chdir', '-S', '--split-string'], bool: ['-i', '--ignore-environment', '-0', '--null', '-v', '--debug'] },
   exec: { value: ['-a'], bool: ['-c', '-l'] },
-  command: { value: [], bool: ['-p', '-v', '-V'] },
+  // `command -v NAME` only looks NAME up, so `-v` and `-V` are left out: they stop naming.
+  command: { value: [], bool: ['-p'] },
   nohup: { value: [], bool: [] },
   time: { value: [], bool: ['-p', '-v'] },
   timeout: { value: ['-k', '--kill-after', '-s', '--signal'], bool: ['--foreground', '--preserve-status', '-v', '--verbose'] },
@@ -371,7 +372,8 @@ export function hookLabel(command, depth = 0, isCommand = () => true) {
   }
   // Every name must resolve to a file or command that exists here: a word the lexer misreads (an
   // argument, a flag value, a secret) never does, so it can never become a name.
-  const named = words.filter((word) => !(word.startsWith('$') && !word.includes('/')) && SAFE_LABEL.test(base(word)) && isCommand(word));
+  // Wrapper names come from the fixed WRAPPERS list, so they need no check (`command` is a builtin).
+  const named = words.filter((word) => !(word.startsWith('$') && !word.includes('/')) && SAFE_LABEL.test(base(word)) && (WRAPPERS.has(base(word)) || isCommand(word)));
   const script = named.find((word) => SCRIPT_EXT.test(word));
   if (script) return base(script);
   const program = named.find((word) => !WRAPPERS.has(base(word)));
