@@ -838,3 +838,20 @@ test('C81 C101 V29 every label must resolve to a real file or command, else the 
   const names = run.report.items.filter((item) => item.kind === 'hook').map((item) => item.name);
   assert.deepEqual(names, ['ls', 'ls', 'SessionStart hook 1.3', 'tool.sh', 'local.sh', 'check', 'SessionStart hook 1.7']);
 });
+
+test('C81 C101 V30 command -v and -V only query, and +o takes a value', async () => {
+  const { hookLabel } = await import('../src/settings.js');
+  const cases = [
+    ['command -v skliveABCXY', 'command'],
+    ['command -V skliveABCXY', 'command'],
+    ['command -p tool', 'tool'],
+    [`bash +o posix -c 'real-tool'`, 'real-tool'],
+  ];
+  for (const [command, label] of cases) assert.equal(hookLabel(command), label, command);
+  const root = await makeFixture({
+    'project/.claude/settings.json': hooksSettings('command -v ls skliveXE'),
+  });
+  const run = await runCcStartup(root, { args: ['--no-run'] });
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(run.report.items.find((item) => item.kind === 'hook').name, 'command');
+});
