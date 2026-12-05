@@ -459,7 +459,7 @@ test('C47 R4 S3 a server-initiated request does not break the handshake', async 
   assert.equal(server.tools, 1, server.note);
 });
 
-test('C96 C106 V1 YAML scalars parse to the exact strings YAML defines', async () => {
+test('C96 V1 YAML scalars parse to the exact strings YAML defines', async () => {
   const { parseFrontmatter } = await import('../src/listings.js');
   const desc = (yaml) => parseFrontmatter(`---\nname: x\ndescription: ${yaml}---\nbody\n`).description;
   assert.equal(desc('|+\n  a\n\n\n'), 'a\n\n\n');
@@ -531,7 +531,7 @@ test('C94 V7 the tokenizer is built once however many items are counted', async 
   assert.equal(tokens.tokenizerBuilds(), 1);
 });
 
-test('C96 C106 V8 multi-line quoted scalars fold as YAML does', async () => {
+test('C96 V8 multi-line quoted scalars fold as YAML does', async () => {
   const { parseFrontmatter } = await import('../src/listings.js');
   const desc = (yaml) => parseFrontmatter(`---\nname: x\ndescription: ${yaml}---\n`).description;
   assert.equal(desc('"escaped\\\n  cont"\n'), 'escapedcont');
@@ -555,7 +555,7 @@ test('C60 V9 a failed cleanup never turns malformed input into exit 1', async (t
   }
 });
 
-test('C96 C106 V11 more YAML forms match PyYAML', async () => {
+test('C96 V11 more YAML forms match PyYAML', async () => {
   const { parseFrontmatter } = await import('../src/listings.js');
   const desc = (yaml) => parseFrontmatter(`---\nname: x\ndescription: ${yaml}---\n`).description;
   assert.equal(desc('>\n  a\n\n    more\n  b\n'), 'a\n\n  more\nb\n');
@@ -635,7 +635,7 @@ test('C81 C101 V16 hook labels lex shell quoting, so quoted code and values neve
   for (const [command] of cases) assert.ok(!/skliveABCXY|secret|SECRETX/u.test(hookLabel(command)), command);
 });
 
-test('C96 C106 V17 YAML block indentation indicators keep the extra indent', async () => {
+test('C96 V17 YAML block indentation indicators keep the extra indent', async () => {
   const { parseFrontmatter } = await import('../src/listings.js');
   const desc = (yaml) => parseFrontmatter(`---\nname: x\ndescription: ${yaml}---\n`).description;
   assert.equal(desc('|2\n    foo\n'), '  foo\n');
@@ -670,7 +670,7 @@ test('C81 C101 V19 sh -c positional parameters are data, never a name', async ()
   for (const [command] of cases) assert.ok(!hookLabel(command).includes('skliveABCXY'), command);
 });
 
-test('C96 C106 V20 YAML whitespace-only lines deeper than the block indent are content', async () => {
+test('C96 V20 YAML whitespace-only lines deeper than the block indent are content', async () => {
   const { parseFrontmatter } = await import('../src/listings.js');
   const desc = (yaml) => parseFrontmatter(`---\nname: x\ndescription: ${yaml}---\n`).description;
   // Expected strings are PyYAML 6 output for the same documents.
@@ -730,7 +730,7 @@ test('C81 C101 V23 only a command word or a script file names a hook, never an a
   for (const [command, label] of cases) assert.equal(hookLabel(command), label, command);
 });
 
-test('C96 C106 V24 an explicit-indent keep block of blank lines keeps its line breaks', async () => {
+test('C96 V24 an explicit-indent keep block of blank lines keeps its line breaks', async () => {
   const { parseFrontmatter } = await import('../src/listings.js');
   const desc = (yaml) => parseFrontmatter(`---\nname: x\ndescription: ${yaml}---\n`).description;
   // PyYAML 6 output for the same documents.
@@ -856,7 +856,7 @@ test('C81 C101 V30 command -v and -V only query, and +o takes a value', async ()
   assert.equal(run.report.items.find((item) => item.kind === 'hook').name, 'command');
 });
 
-test('C81 C101 C59 V31 no server error text, script-shaped argument, missing path or plugin hook argument reaches the HTML', async () => {
+test('C81 C101 C59 C106 V31 no server error text, script-shaped argument, missing path or plugin hook argument reaches the HTML', async () => {
   const errorServer = `
 process.stdin.on('data', (c) => {
   for (const line of String(c).split('\\n')) {
@@ -890,4 +890,25 @@ process.stdin.on('data', (c) => {
   assert.equal(run.report.items.find((item) => item.kind === 'mcp' && item.name === 'ok').ran, true);
   const hooks = run.report.items.filter((item) => item.kind === 'hook').map((item) => `${item.source}:${item.name}`).sort();
   assert.deepEqual(hooks, ['plugin:leaky:SessionStart hook 1.1', 'project:SessionStart hook 1.1', 'project:SessionStart hook 1.2']);
+});
+
+test('C81 C101 V32 quoted $ and ~ stay literal and relative PATH entries resolve from the hook cwd', async () => {
+  const root = await makeFixture({
+    'project/.claude/settings.json': hooksSettings(
+      `bash -c "ARGS=('\\$HOME/bin/skliveQA'); printf x"`,
+      `'~/bin/skliveQB.sh'`,
+      'skliveRELPATH --x',
+    ),
+    'bin/skliveQA': '#!/bin/sh\n',
+    'bin/skliveQB.sh': '#!/bin/sh\n',
+    'launcher/rel/skliveRELPATH': '#!/bin/sh\n',
+  });
+  await fs.chmod(path.join(root, 'launcher/rel/skliveRELPATH'), 0o755);
+  const run = await runCcStartup(root, {
+    args: ['--no-run'],
+    processCwd: path.join(root, 'launcher'),
+    extraEnv: { PATH: `rel${path.delimiter}${process.env.PATH}` },
+  });
+  assert.equal(run.code, 0, run.stderr);
+  assert.ok(!/sklive/u.test(run.html), 'a quoted path or a launcher-relative PATH entry named a hook');
 });

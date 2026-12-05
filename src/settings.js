@@ -200,7 +200,8 @@ export function shellWords(command) {
     if (ch === "'") {
       const close = text.indexOf("'", i + 1);
       const end = close === -1 ? text.length : close;
-      word = (word ?? '') + text.slice(i + 1, end);
+      // Quoted `$` and `~` are literal: marked with NUL so a later expansion skips them.
+      word = (word ?? '') + text.slice(i + 1, end).replace(/[$~]/gu, '\0$&');
       i = end;
     } else if (ch === '"') {
       word = word ?? '';
@@ -222,18 +223,23 @@ export function shellWords(command) {
           i = end;
           continue;
         }
-        if (text[i] === '\\' && i + 1 < text.length && '"\\$`'.includes(text[i + 1])) i += 1;
-        word += text[i];
+        if (text[i] === '\\' && text[i + 1] === '$') {
+          word += '\0$';
+          i += 1;
+          continue;
+        }
+        if (text[i] === '\\' && i + 1 < text.length && '"\\`'.includes(text[i + 1])) i += 1;
+        word += text[i] === '~' ? '\0~' : text[i];
       }
     } else if (ch === '\\') {
       // A backslash-newline is a line continuation: sh deletes both.
-      if (text[i + 1] !== '\n') word = (word ?? '') + (text[i + 1] ?? '');
+      if (text[i + 1] !== '\n') word = (word ?? '') + ('$~'.includes(text[i + 1] ?? '') ? '\0' : '') + (text[i + 1] ?? '');
       i += 1;
     } else if (ch === '#' && word === null) {
       // A comment runs to the end of the line.
       while (i + 1 < text.length && text[i + 1] !== '\n') i += 1;
     } else if (ch === '\n') {
-      if (word !== null) tokens.push({ word });
+      if (word !== null) tokens.push(wordToken(word));
       word = null;
       tokens.push({ op: ';' });
     } else if (ch === '$' && (text[i + 1] === '(' || text[i + 1] === '{')) {
@@ -248,10 +254,10 @@ export function shellWords(command) {
       word = (word ?? '') + text.slice(i, end + 1);
       i = end;
     } else if (ch === ' ' || ch === '\t') {
-      if (word !== null) tokens.push({ word });
+      if (word !== null) tokens.push(wordToken(word));
       word = null;
     } else if (';&|()<>'.includes(ch)) {
-      if (word !== null) tokens.push({ word });
+      if (word !== null) tokens.push(wordToken(word));
       word = null;
       let op = ch;
       while (i + 1 < text.length && (ch === '<' || ch === '>') && '<>&|'.includes(text[i + 1])) op += text[(i += 1)];
@@ -260,8 +266,13 @@ export function shellWords(command) {
       word = (word ?? '') + ch;
     }
   }
-  if (word !== null) tokens.push({ word });
+  if (word !== null) tokens.push(wordToken(word));
   return tokens;
+}
+
+// `word` is the text sh would pass on; `literal` keeps NUL marks before quoted `$` and `~`.
+function wordToken(text) {
+  return { word: text.replace(/\0/gu, ''), literal: text };
 }
 
 // Index of the bracket that closes the one at `open`, skipping quoted text; the end of the text
@@ -319,7 +330,7 @@ export function hookLabel(command, depth = 0, isCommand = () => true) {
       continue;
     }
     if (shellArgs) continue;
-    const word = token.word;
+    const word = token.literal ?? token.word;
     const prev = words.length > commandStart ? words[words.length - 1] : undefined;
     const prevBase = prev && base(prev);
     // After an interpreter, only a script file can name the hook: inline code, module names and
@@ -393,7 +404,8 @@ function base(word) {
 // `$CLAUDE_PLUGIN_ROOT` expanded) or an executable on PATH. A hook with no such word is named by
 // its position, `SessionStart hook <entry>.<hook>`.
 export function relabelHooks(hooks, { cwd, env = process.env }) {
-  const dirs = String(env.PATH || '').split(path.delimiter).filter(Boolean);
+  // The hook's shell resolves relative PATH entries from the hook's cwd, not from ours.
+  const dirs = String(env.PATH || '').split(path.delimiter).filter(Boolean).map((dir) => path.resolve(cwd, dir));
   for (const hook of hooks) {
     if (!AUTO_LABELLED.has(hook)) continue;
     const vars = { ...env, CLAUDE_PROJECT_DIR: cwd, ...(hook.pluginRoot ? { CLAUDE_PLUGIN_ROOT: hook.pluginRoot } : {}) };
@@ -401,7 +413,7 @@ export function relabelHooks(hooks, { cwd, env = process.env }) {
       const expanded = word
         .replace(/^~(?=\/)/u, vars.HOME || '~')
         .replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/gu, (match, name) => (Object.hasOwn(vars, name) ? vars[name] : match));
-      if (expanded.includes('$')) return false;
+      if (expanded.includes('$') || expanded.includes('\0')) return false;
       if (expanded.includes('/')) return isFile(path.resolve(cwd, expanded));
       if (SCRIPT_EXT.test(expanded) && isFile(path.resolve(cwd, expanded))) return true;
       return dirs.some((dir) => isExecutable(path.join(dir, expanded)));
