@@ -584,6 +584,8 @@ test('C75 S10 timing order ranks measured durations within stated windows', () =
     ['fast hook', 100],
   ];
   const window = 400 + TIMING_SLACK_MS;
+  const times = basicRun.report.cuts.time.map((cut) => cut.ms);
+  assert.deepEqual(times, [...times].sort((a, b) => b - a), 'time cuts are not ranked by their own measured ms');
   const byName = new Map(basicRun.report.cuts.time.map((cut) => [cut.name, cut]));
   for (const [name, sleep] of expected) {
     const cut = byName.get(name);
