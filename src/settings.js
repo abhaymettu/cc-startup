@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { isPlainObject, malformed, readJsonFile } from './util.js';
 
@@ -94,7 +95,7 @@ export function extractSessionHooks(hooksValue, { file, source, pluginRoot = nul
       if (hookObject.type === 'command') {
         const command = expandPluginRoot(hookObject.command, pluginRoot);
         const timeoutSeconds = firstNumber(hookObject.timeout, entryObject.timeout);
-        hooks.push({
+        const item = {
           kind: 'hook',
           source,
           name: nonEmptyString(hookObject.name) || hookLabel(command),
@@ -104,7 +105,9 @@ export function extractSessionHooks(hooksValue, { file, source, pluginRoot = nul
           pluginRoot,
           entryIndex,
           hookIndex,
-        });
+        };
+        if (!nonEmptyString(hookObject.name)) AUTO_LABELLED.add(item);
+        hooks.push(item);
       } else {
         const type = typeof hookObject.type === 'string' ? hookObject.type : 'missing type';
         skippedHooks.push({
@@ -152,6 +155,9 @@ function nonEmptyString(value) {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
+// Hooks whose name came from their command, relabelled with `relabelHooks` once the cwd is known.
+const AUTO_LABELLED = new WeakSet();
+
 const SCRIPT_EXT = /\.(?:py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl|php|lua)$/u;
 const WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'env', 'exec', 'command', 'nohup', 'time', 'timeout',
   'python', 'python3', 'node', 'bun', 'deno', 'ruby', 'perl', 'npx', 'uvx', 'uv']);
@@ -162,7 +168,7 @@ const INTERPRETERS = /^(?:node|deno|bun|python[0-9.]*|ruby|perl|php)$/u;
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash']);
 const SAFE_LABEL = /^[\w.@+-]{1,80}$/u;
 // Numbers and `timeout` durations (`5`, `5s`, `0.5m`) are arguments, never names.
-const DURATION = /^\d+(?:\.\d+)?[smhd]?$/u;
+const DURATION = /^(?:\d+(?:\.\d+)?|\.\d+)[smhd]?$|^infinity$/u;
 // Flags a wrapper takes before its command. A value flag's next word is its value; a flag in
 // neither list may take a value, so the next word is unknown and naming stops at the wrapper.
 const SHELL_FLAGS = { value: ['--rcfile', '--init-file'], bool: ['--norc', '--noprofile', '--login', '--posix', '--noediting', '--restricted'] };
@@ -268,7 +274,7 @@ function expansionEnd(text, open) {
 // that is not a shell, interpreter or wrapper, else that wrapper. Inline code (`node -e`,
 // `python3 -c`), assignments, redirect targets and flags are never names; `sh -c '...'` is
 // named by its inner command. The full command stays in `command`.
-export function hookLabel(command, depth = 0) {
+export function hookLabel(command, depth = 0, isCommand = () => true) {
   const tokens = shellWords(command);
   const words = [];
   const inner = [];
@@ -283,6 +289,7 @@ export function hookLabel(command, depth = 0) {
   let ambiguous = false;
   // Index in `words` where the current simple command starts: wrappers do not reach past `;`.
   let commandStart = 0;
+  const commandPosition = new Set();
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
     if (token.op) {
@@ -315,15 +322,19 @@ export function hookLabel(command, depth = 0) {
         if (word.startsWith('-') && word.includes('c')) {
           const code = tokens[i + 1];
           if (code && code.word !== undefined) {
-            if (depth < 2) inner.push(hookLabel(code.word, depth + 1));
+            if (depth < 2) inner.push(hookLabel(code.word, depth + 1, isCommand));
             shellArgs = true;
             i += 1;
           }
         } else if (/[oO]/u.test(word)) {
           i += 1;
+        } else if (word.startsWith('-') && word.includes('s')) {
+          // `sh -s ARGS` reads its script from stdin: the words after it are `$1`, `$2`, ...
+          shellArgs = true;
         }
         continue;
       }
+      if (word === '--') continue;
       if (flags.value.includes(word)) {
         i += 1;
         continue;
@@ -340,16 +351,21 @@ export function hookLabel(command, depth = 0) {
       subcommandAt = words.length;
       continue;
     }
+    // The first word of a simple command is the program by shell grammar; only a word read after a
+    // wrapper (where an unknown flag may have taken a value) needs the command check.
+    if (prev === undefined) commandPosition.add(words.length);
     words.push(word);
     // A program that is not a wrapper (a `$SHELL` variable included) ends the names.
     if (!WRAPPERS.has(base(word))) programSeen = true;
     if (INTERPRETERS.test(base(word))) lastInterpreter = true;
     else if (SCRIPT_EXT.test(word)) lastInterpreter = false;
   }
+  const checked = new Set(words.filter((word, index) => commandPosition.has(index) || isCommand(word)));
   const named = words.filter((word) => !(word.startsWith('$') && !word.includes('/')) && SAFE_LABEL.test(base(word)));
   const script = named.find((word) => SCRIPT_EXT.test(word));
   if (script) return base(script);
-  const program = named.find((word) => !WRAPPERS.has(base(word)));
+  // A program name must be a command that exists here, so a misread argument never becomes a name.
+  const program = named.find((word) => !WRAPPERS.has(base(word)) && checked.has(word));
   if (program) return base(program);
   const fromInner = inner.find((label) => label !== 'hook');
   if (fromInner) return fromInner;
@@ -359,4 +375,38 @@ export function hookLabel(command, depth = 0) {
 
 function base(word) {
   return word.split('/').filter(Boolean).pop() || word;
+}
+
+// Relabel hooks named from their command so that a program label is a command that exists for
+// the hook: an executable on PATH, or a file at that path from the hook's cwd.
+export function relabelHooks(hooks, { cwd, env = process.env }) {
+  const dirs = String(env.PATH || '').split(path.delimiter).filter(Boolean);
+  const home = env.HOME || '';
+  const isCommand = (word) => {
+    if (word.includes('/')) {
+      const full = word.startsWith('~/') ? path.join(home, word.slice(2)) : path.resolve(cwd, word);
+      return isFile(full);
+    }
+    return dirs.some((dir) => isExecutable(path.join(dir, word)));
+  };
+  for (const hook of hooks) {
+    if (AUTO_LABELLED.has(hook)) hook.name = hookLabel(hook.command, 0, isCommand);
+  }
+}
+
+function isFile(file) {
+  try {
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isExecutable(file) {
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
 }

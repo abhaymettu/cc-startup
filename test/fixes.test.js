@@ -774,3 +774,45 @@ test('C81 C101 V26 expansions stay inside one word and only space, tab and newli
   for (const [command, label] of cases) assert.equal(hookLabel(command), label, command);
   assert.deepEqual(shellWords('a $((1 + (2))) "b c" `d e` x').map((t) => t.word), ['a', '$((1 + (2)))', 'b c', '`d e`', 'x']);
 });
+
+test('C81 C101 V27 a program label must be a real command, so no argument can reach the HTML', async () => {
+  const { hookLabel } = await import('../src/settings.js');
+  const known = new Set(['tool', 'mytool', 'bash', 'sh', 'env', 'timeout', 'uv']);
+  const isCommand = (word) => known.has(word.split('/').pop());
+  const cases = [
+    ['bash -s skliveABCXY < install.sh', 'bash'],
+    [`sh -s skliveABCXY <<'EOF'\necho\nEOF`, 'sh'],
+    ['env -i bash -s skliveABCXY', 'env'],
+    ['timeout 5 bash -es skliveABCXY', 'timeout'],
+    ['env skliveNOTACOMMAND; tool', 'tool'],
+    ['missing-tool-ccs --flag', 'missing-tool-ccs'],
+    ['timeout .5 tool', 'tool'],
+    ['timeout infinity tool', 'tool'],
+    ['env -- tool', 'tool'],
+    ['bash --rcfile skliveABCXY run.sh', 'run.sh'],
+    ['uv --python=3.12 mytool', 'mytool'],
+    ['bash +o posix run.sh', 'run.sh'],
+  ];
+  for (const [command, label] of cases) assert.equal(hookLabel(command, 0, isCommand), label, command);
+  // `-s` alone also hides the positional words, without the command check.
+  assert.equal(hookLabel('bash -s skliveABCXY < install.sh'), 'bash');
+
+  const root = await makeFixture({
+    'project/.claude/settings.json': hooksSettings('bash -s skliveABCXY < install.sh', 'env -i skliveQQQQ --flag', 'node -e 1'),
+  });
+  const run = await runCcStartup(root, { args: ['--no-run'] });
+  assert.equal(run.code, 0, run.stderr);
+  assert.ok(!/sklive/u.test(run.html), 'a hook argument reached the HTML');
+  const names = run.report.items.filter((item) => item.kind === 'hook').map((item) => item.name).sort();
+  assert.deepEqual(names, ['bash', 'env', 'node']);
+});
+
+test('C38 V28 a hook timeout above the timer ceiling does not fire at once', async () => {
+  const root = await makeFixture({
+    'project/.claude/settings.json': { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'true', timeout: 3000000 }] }] } },
+  });
+  const run = await runCcStartup(root);
+  assert.equal(run.code, 0, run.stderr);
+  const hook = run.report.items.find((item) => item.kind === 'hook');
+  assert.equal(hook.ran, true, JSON.stringify(hook));
+});

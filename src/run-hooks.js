@@ -51,7 +51,7 @@ function startHook(hook, { cwd, timeoutMs, profileStart }) {
       terminate(child, killTimerCallback => {
         killTimer = killTimerCallback;
       });
-    }, Math.max(0, limit));
+    }, Math.min(Math.max(0, limit), 2 ** 31 - 1)); // setTimeout's ceiling; larger values fire at once
     timeout.unref();
 
     child.stdout.on('data', (chunk) => stdoutChunks.push(chunk));
