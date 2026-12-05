@@ -68,6 +68,8 @@ It does run your SessionStart hooks and stdio MCP servers, exactly as a session 
 
 Malformed input stops it: invalid JSON in any settings or MCP file, a hook with no command, a bad matcher regex, or an unset `${VAR}` in a server config exits 2 with the file named. It never reports a broken config as zero. A hook or server that fails at runtime stays on the chart, hatched, with the reason in text, and is listed under `Failed` on stdout.
 
+A hook is named by its script or program, never by an argument: the name must be a file or command that exists, else the hook shows as `SessionStart hook 1.2`. Server error messages are not shown, only their code, so the chart is safe to post.
+
 ## Numbers to read with care
 
 - Tokens come from `@anthropic-ai/tokenizer@0.0.4`, Anthropic's published Claude tokenizer. Current models tokenize differently, so counts are approximate; the ranking is what matters.
