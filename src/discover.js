@@ -3,7 +3,7 @@ import path from 'node:path';
 import { discoverListings } from './listings.js';
 import { discoverMemory } from './memory.js';
 import { loadPlugins } from './plugins.js';
-import { loadSettings } from './settings.js';
+import { loadSettings, relabelHooks } from './settings.js';
 import {
   assignStableIds,
   claudeJsonPath,
@@ -35,6 +35,7 @@ export async function discoverAll({ cwd, configDir, managedDir, home }) {
 
   // Claude Code runs an identical hook command once, and loads a file reached by two paths
   // (symlinks, or HOME's .claude seen as both user and project) once.
+  relabelHooks([...settings.hooks, ...pluginResult.hooks], { cwd });
   const [runnableHooks, duplicateHooks] = dedupe([...settings.hooks, ...pluginResult.hooks], (hook) => `${hook.pluginRoot || ''}\0${hook.command}`);
   const skippedHooks = [...settings.skippedHooks, ...pluginResult.skippedHooks, ...duplicateHooks];
   const [files, duplicateFiles] = dedupe([...memory.items, ...listings.items], (item) => (item.path ? `${item.kind}\0${realPath(item.path)}` : undefined));
