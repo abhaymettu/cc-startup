@@ -178,7 +178,7 @@ function blockScalar(style, chomp, continuation, explicitIndent = null) {
     lines.pop();
     trailing += 1;
   }
-  if (lines.length === 0) return '';
+  if (lines.length === 0) return chomp === '+' ? '\n'.repeat(trailing) : '';
   const body = lines.map((line) => (empty(line) ? '' : line.slice(indent)));
   let text;
   if (style === '|') {
