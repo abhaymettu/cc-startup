@@ -214,7 +214,7 @@ test('C59 F7 S5 stdout names every hook or server that failed', async () => {
   const run = await runCcStartup(root);
   assert.equal(run.code, 0, run.stderr);
   assert.match(run.stdout, /Failed \(not in the rankings\):/u);
-  assert.match(run.stdout, /hook\s+no-such-command-ccs\s+user\s+exit 127: command not found/u);
+  assert.match(run.stdout, /hook\s+SessionStart hook 1.1\s+user\s+exit 127: command not found/u);
   assert.match(run.stdout, /mcp\s+broken\s+user\s+\S/u);
 });
 
@@ -777,7 +777,7 @@ test('C81 C101 V26 expansions stay inside one word and only space, tab and newli
 
 test('C81 C101 V27 a program label must be a real command, so no argument can reach the HTML', async () => {
   const { hookLabel } = await import('../src/settings.js');
-  const known = new Set(['tool', 'mytool', 'bash', 'sh', 'env', 'timeout', 'uv']);
+  const known = new Set(['tool', 'mytool', 'run.sh', 'bash', 'sh', 'env', 'timeout', 'uv']);
   const isCommand = (word) => known.has(word.split('/').pop());
   const cases = [
     ['bash -s skliveABCXY < install.sh', 'bash'],
@@ -785,7 +785,7 @@ test('C81 C101 V27 a program label must be a real command, so no argument can re
     ['env -i bash -s skliveABCXY', 'env'],
     ['timeout 5 bash -es skliveABCXY', 'timeout'],
     ['env skliveNOTACOMMAND; tool', 'tool'],
-    ['missing-tool-ccs --flag', 'missing-tool-ccs'],
+    ['missing-tool-ccs --flag', 'hook'],
     ['timeout .5 tool', 'tool'],
     ['timeout infinity tool', 'tool'],
     ['env -- tool', 'tool'],
@@ -815,4 +815,26 @@ test('C38 V28 a hook timeout above the timer ceiling does not fire at once', asy
   assert.equal(run.code, 0, run.stderr);
   const hook = run.report.items.find((item) => item.kind === 'hook');
   assert.equal(hook.ran, true, JSON.stringify(hook));
+});
+
+test('C81 C101 V29 every label must resolve to a real file or command, else the hook is named by position', async () => {
+  const root = await makeFixture({
+    'project/.claude/settings.json': hooksSettings(
+      'API_KEY="$(printf "svc skliveXA x")" ls',
+      `bash -c 'ARGS=(--token skliveXB); ls "\${ARGS[@]}"'`,
+      `$'it\\'s skliveXC b'`,
+      '~/bin/tool.sh --x',
+      './hooks/local.sh',
+      '"$CLAUDE_PROJECT_DIR"/bin/check skliveXD',
+      'no-such-command-ccs',
+    ),
+    'bin/tool.sh': '#!/bin/sh\n',
+    'project/hooks/local.sh': '#!/bin/sh\n',
+    'project/bin/check': '#!/bin/sh\n',
+  });
+  const run = await runCcStartup(root, { args: ['--no-run'] });
+  assert.equal(run.code, 0, run.stderr);
+  assert.ok(!/sklive/u.test(run.html), 'a hook argument reached the HTML');
+  const names = run.report.items.filter((item) => item.kind === 'hook').map((item) => item.name);
+  assert.deepEqual(names, ['ls', 'ls', 'SessionStart hook 1.3', 'tool.sh', 'local.sh', 'check', 'SessionStart hook 1.7']);
 });
