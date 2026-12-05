@@ -122,10 +122,11 @@ function startServer(server, { cwd, timeoutMs, profileStart, version }) {
       pending.delete(message.id);
 
       if (Object.hasOwn(message, 'error')) {
-        const detail = message.error && typeof message.error === 'object' && typeof message.error.message === 'string'
-          ? `: ${message.error.message}`
+        // Only the numeric code is kept: the message is server text and may echo a key or token.
+        const code = message.error && typeof message.error === 'object' && Number.isInteger(message.error.code)
+          ? ` ${message.error.code}`
           : '';
-        fail(`error response${detail}`);
+        fail(`error response${code}`);
         return;
       }
       if (!Object.hasOwn(message, 'result')) {
