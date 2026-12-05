@@ -148,9 +148,12 @@ function signalProcessGroup(child, signal) {
   try {
     process.kill(-child.pid, signal);
   } catch {
+    // No process group (already reaped, or not a group leader): signal the child alone.
     try {
       child.kill(signal);
     } catch {
+      // Best effort during shutdown: the child already exited, so there is nothing left to signal.
+      return false;
     }
   }
 }

@@ -94,7 +94,7 @@ export function extractSessionHooks(hooksValue, { file, source, pluginRoot = nul
       const hookObject = isPlainObject(hook) ? hook : {};
       if (hookObject.type === 'command') {
         const command = expandPluginRoot(hookObject.command, pluginRoot);
-        const timeoutSeconds = firstNumber(hookObject.timeout, entryObject.timeout);
+        const timeoutSeconds = firstNumber(hookObject.timeout);
         const item = {
           kind: 'hook',
           source,

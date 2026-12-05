@@ -125,26 +125,72 @@ export function extractImports(text) {
   return imports;
 }
 
+// CommonMark rules: a fence closes only on a line of the same character, at least as long as the opening
+// run, with nothing after it but spaces; a code span closes only on a backtick run of exactly its length.
 function stripCodeSpansAndFences(text) {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
-  let fenced = false;
-  let fenceMarker = null;
-  return lines.map((line) => {
-    const fence = line.match(/^\s*(```+|~~~+)/u);
+  let fence = null;
+  const kept = lines.map((line) => {
     if (fence) {
-      const marker = fence[1][0];
-      if (!fenced) {
-        fenced = true;
-        fenceMarker = marker;
-      } else if (marker === fenceMarker) {
-        fenced = false;
-        fenceMarker = null;
-      }
+      const close = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/u);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
       return '';
     }
-    if (fenced) return '';
-    return line.replace(/`+[^`\n]*`+/gu, '');
-  }).join('\n');
+    const open = line.match(/^ {0,3}(`{3,}|~{3,})/u);
+    if (open && !(open[1][0] === '`' && line.slice(open[0].length).includes('`'))) {
+      fence = open[1];
+      return '';
+    }
+    return line;
+  });
+  // A code span may cross line endings inside one paragraph; a blank or fenced line ends the paragraph.
+  const out = [];
+  let paragraph = [];
+  const flush = () => {
+    if (paragraph.length) out.push(...stripCodeSpans(paragraph.join('\n')).split('\n'));
+    paragraph = [];
+  };
+  for (const line of kept) {
+    if (line.trim() === '') {
+      flush();
+      out.push(line);
+    } else {
+      paragraph.push(line);
+    }
+  }
+  flush();
+  return out.join('\n');
+}
+
+function stripCodeSpans(line) {
+  let out = '';
+  let index = 0;
+  while (index < line.length) {
+    const start = line.indexOf('`', index);
+    if (start === -1) return out + line.slice(index);
+    let end = start;
+    while (line[end] === '`') end += 1;
+    const run = end - start;
+    let search = end;
+    let close = -1;
+    while (search < line.length) {
+      const next = line.indexOf('`', search);
+      if (next === -1) break;
+      let after = next;
+      while (line[after] === '`') after += 1;
+      if (after - next === run) { close = next; break; }
+      search = after;
+    }
+    if (close === -1) {
+      // An unmatched run is literal text.
+      out += line.slice(index, end);
+      index = end;
+    } else {
+      out += line.slice(index, start);
+      index = close + run;
+    }
+  }
+  return out;
 }
 
 function resolveImport(importRef, importingFile, home) {

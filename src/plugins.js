@@ -45,7 +45,7 @@ export async function loadPlugins({ configDir, enabledPlugins, cwd }) {
     const inlineHooks = [];
     if (manifest.present && manifest.data.hooks !== undefined) {
       const value = manifest.data.hooks;
-      if (typeof value === 'string') hookFiles.push(resolveInPlugin(value, installPath));
+      if (typeof value === 'string') hookFiles.push(resolveInPlugin(value, installPath, manifestPath, 'hooks'));
       else if (isPlainObject(value)) inlineHooks.push(value);
       else malformed(manifestPath, 'hooks is neither an object nor a path');
     }
@@ -67,7 +67,7 @@ export async function loadPlugins({ configDir, enabledPlugins, cwd }) {
     const mcpPaths = [path.join(installPath, '.mcp.json')];
     if (manifest.present && manifest.data.mcpServers !== undefined) {
       const value = manifest.data.mcpServers;
-      if (typeof value === 'string') mcpPaths.push(resolveInPlugin(value, installPath));
+      if (typeof value === 'string') mcpPaths.push(resolveInPlugin(value, installPath, manifestPath, 'mcpServers'));
       else if (isPlainObject(value)) plugin.mcpFiles.push({ file: manifestPath, data: { mcpServers: value } });
       else malformed(manifestPath, 'mcpServers is neither an object nor a path');
     }
@@ -82,9 +82,12 @@ export async function loadPlugins({ configDir, enabledPlugins, cwd }) {
       const value = manifest.data[key];
       const list = Array.isArray(value) ? value : [value];
       if (!list.every((entry) => typeof entry === 'string')) malformed(manifestPath, `${key} is neither a path nor a list of paths`);
-      return list.map((entry) => resolveInPlugin(entry, installPath));
+      return list.map((entry) => resolveInPlugin(entry, installPath, manifestPath, key));
     };
-    plugin.skillsDirs = [...new Set([path.join(installPath, 'skills'), ...manifestPaths('skills')])];
+    // Only a plugin.json skills path may be a single skill directory; the default skills/ holds skills/*/SKILL.md.
+    const manifestSkills = manifestPaths('skills');
+    plugin.skillsDirs = [...new Set([path.join(installPath, 'skills'), ...manifestSkills])];
+    plugin.singleSkillDirs = new Set(manifestSkills);
     plugin.agentsDirs = [...new Set([path.join(installPath, 'agents'), ...manifestPaths('agents')])];
     plugins.push(plugin);
   }
@@ -92,9 +95,14 @@ export async function loadPlugins({ configDir, enabledPlugins, cwd }) {
   return { sources, plugins, hooks, skippedHooks };
 }
 
-function resolveInPlugin(value, installPath) {
+function resolveInPlugin(value, installPath, manifestPath, key) {
   const expanded = value.replace(/\$\{CLAUDE_PLUGIN_ROOT\}/gu, installPath);
-  return path.resolve(installPath, expanded);
+  const resolved = path.resolve(installPath, expanded);
+  const relative = path.relative(installPath, resolved);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    malformed(manifestPath, `${key} path is outside the plugin`);
+  }
+  return resolved;
 }
 
 function normalizeMcp(data, file) {
