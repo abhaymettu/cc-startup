@@ -855,3 +855,39 @@ test('C81 C101 V30 command -v and -V only query, and +o takes a value', async ()
   assert.equal(run.code, 0, run.stderr);
   assert.equal(run.report.items.find((item) => item.kind === 'hook').name, 'command');
 });
+
+test('C81 C101 C59 V31 no server error text, script-shaped argument, missing path or plugin hook argument reaches the HTML', async () => {
+  const errorServer = `
+process.stdin.on('data', (c) => {
+  for (const line of String(c).split('\\n')) {
+    if (!line.trim()) continue;
+    const m = JSON.parse(line);
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'invalid api key skliveERR' } }) + '\\n');
+  }
+});
+`;
+  const root = await makeFixture({
+    'project/.claude/settings.json': hooksSettings('mytool-ccs --token skliveTOKEN.js', '/opt/none-ccs/skliveSLASH --go'),
+    'project/err-server.js': errorServer,
+    'project/ok-server.js': SERVER,
+    'config/.claude.json': {
+      mcpServers: {
+        echoer: { command: process.execPath, args: ['./err-server.js'] },
+        ok: { command: process.execPath, args: ['./ok-server.js'] },
+      },
+    },
+    'config/settings.json': { enabledPlugins: { leaky: true } },
+    'config/plugins/installed_plugins.json': { version: 2, plugins: { leaky: [{ scope: 'user', installPath: 'plugins/leaky' }] } },
+    'config/plugins/leaky/hooks/hooks.json': { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'skliveP1 --x' }] }] } },
+  });
+  // A timeout above the timer ceiling must not fire at once.
+  const run = await runCcStartup(root, { args: ['--timeout-ms', '3000000000'] });
+  assert.equal(run.code, 0, run.stderr);
+  assert.ok(!/sklive/u.test(run.html), 'server error text or a hook argument reached the HTML');
+  assert.ok(!/sklive/u.test(run.stdout), 'server error text or a hook argument reached stdout');
+  const echoer = run.report.items.find((item) => item.kind === 'mcp' && item.name === 'echoer');
+  assert.equal(echoer.reason, 'error response -32000');
+  assert.equal(run.report.items.find((item) => item.kind === 'mcp' && item.name === 'ok').ran, true);
+  const hooks = run.report.items.filter((item) => item.kind === 'hook').map((item) => `${item.source}:${item.name}`).sort();
+  assert.deepEqual(hooks, ['plugin:leaky:SessionStart hook 1.1', 'project:SessionStart hook 1.1', 'project:SessionStart hook 1.2']);
+});
