@@ -168,7 +168,8 @@ function stripComment(line) {
 function blockScalar(style, chomp, continuation, explicitIndent = null) {
   const lines = [...continuation];
   const filled = lines.filter((line) => line.trim());
-  if (filled.length === 0 && explicitIndent === null) return '';
+  // An all-blank block is empty, but keep chomping (`|+`) still keeps its line breaks.
+  if (filled.length === 0 && explicitIndent === null) return chomp === '+' ? '\n'.repeat(lines.length) : '';
   const indent = explicitIndent ?? Math.min(...filled.map((line) => line.match(/^\s*/u)[0].length));
   // A whitespace-only line is empty only up to the block indent; spaces past it are content.
   const empty = (line) => line.trim() === '' && line.length <= indent;

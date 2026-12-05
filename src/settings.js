@@ -258,7 +258,8 @@ export function hookLabel(command, depth = 0) {
       i += 1;
       continue;
     }
-    if (word === '-c' && prevBase && SHELLS.has(prevBase)) {
+    // `-c` may be clustered with other shell options (`-ec`, `-lc`, `-xec`).
+    if (/^-[A-Za-z]*c[A-Za-z]*$/u.test(word) && prevBase && SHELLS.has(prevBase)) {
       const code = tokens[i + 1];
       if (code && code.word !== undefined) {
         if (depth < 2) inner.push(hookLabel(code.word, depth + 1));

@@ -697,3 +697,19 @@ test('C81 C101 V21 line continuations, comments, wrapper flag values and duratio
   for (const [command, label] of cases) assert.equal(hookLabel(command), label, command);
   for (const [command] of cases) assert.ok(!/sklive/u.test(hookLabel(command)), command);
 });
+
+test('C81 C101 C96 V22 clustered shell -c flags hide positional words; keep chomping on an all-blank block', async () => {
+  const { hookLabel } = await import('../src/settings.js');
+  const { parseFrontmatter } = await import('../src/listings.js');
+  for (const command of [`sh -ec 'printf %s "$1"' sh skliveABCXY`, `bash -lc 'true' x skliveABCXY`, `sh -xec 'true' sh skliveABCXY`]) {
+    assert.ok(!hookLabel(command).includes('skliveABCXY'), command);
+  }
+  assert.equal(hookLabel(`bash -lc 'true' x skliveABCXY`), 'true');
+  const desc = (yaml) => parseFrontmatter(`---\nname: x\ndescription: ${yaml}---\n`).description;
+  // PyYAML 6: '|+' then one blank line is "\n", two blank lines "\n\n"; clip and strip give "".
+  assert.equal(desc('|+\n\n'), '\n');
+  assert.equal(desc('|+\n\n\n'), '\n\n');
+  assert.equal(desc('>+\n\n'), '\n');
+  assert.equal(desc('|\n\n'), '');
+  assert.equal(desc('|-\n\n'), '');
+});
