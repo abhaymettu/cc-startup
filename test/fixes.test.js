@@ -760,3 +760,17 @@ test('C81 C101 V25 an unknown wrapper flag ends naming, so its value never becom
   ];
   for (const [command, label] of cases) assert.equal(hookLabel(command), label, command);
 });
+
+test('C81 C101 V26 expansions stay inside one word and only space, tab and newline split words', async () => {
+  const { hookLabel, shellWords } = await import('../src/settings.js');
+  const cases = [
+    ['uv run --with $((skliveABCXY + 1)) mytool', 'mytool'],
+    ['env -u $(echo skliveABCXY) tool', 'tool'],
+    ['env -u `echo skliveABCXY` tool', 'tool'],
+    ['env -u ${A:-skliveABCXY x} tool', 'tool'],
+    ['echo skliveABCXY', 'hook'],
+    ['$(which python3) run.py', 'run.py'],
+  ];
+  for (const [command, label] of cases) assert.equal(hookLabel(command), label, command);
+  assert.deepEqual(shellWords('a $((1 + (2))) "b c" `d e` x').map((t) => t.word), ['a', '$((1 + (2)))', 'b c', '`d e`', 'x']);
+});

@@ -216,7 +216,18 @@ export function shellWords(command) {
       if (word !== null) tokens.push({ word });
       word = null;
       tokens.push({ op: ';' });
-    } else if (/\s/u.test(ch)) {
+    } else if (ch === '$' && (text[i + 1] === '(' || text[i + 1] === '{')) {
+      // `$(...)`, `$((...))` and `${...}` are one piece of the word, however many spaces or
+      // parentheses they hold.
+      const end = expansionEnd(text, i + 1);
+      word = (word ?? '') + text.slice(i, end + 1);
+      i = end;
+    } else if (ch === '`') {
+      let end = i + 1;
+      while (end < text.length && text[end] !== '`') end += text[end] === '\\' ? 2 : 1;
+      word = (word ?? '') + text.slice(i, end + 1);
+      i = end;
+    } else if (ch === ' ' || ch === '\t') {
       if (word !== null) tokens.push({ word });
       word = null;
     } else if (';&|()<>'.includes(ch)) {
@@ -231,6 +242,26 @@ export function shellWords(command) {
   }
   if (word !== null) tokens.push({ word });
   return tokens;
+}
+
+// Index of the bracket that closes the one at `open`, skipping quoted text; the end of the text
+// if it never closes.
+function expansionEnd(text, open) {
+  const pairs = { '(': ')', '{': '}' };
+  const stack = [pairs[text[open]]];
+  for (let i = open + 1; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '\\') i += 1;
+    else if (ch === "'" || ch === '"') {
+      const close = text.indexOf(ch, i + 1);
+      i = close === -1 ? text.length : close;
+    } else if (ch === '(' || ch === '{') stack.push(pairs[ch]);
+    else if (ch === stack[stack.length - 1]) {
+      stack.pop();
+      if (stack.length === 0) return i;
+    }
+  }
+  return text.length - 1;
 }
 
 // A short display name for a command hook: the first script file it runs, else the first program
