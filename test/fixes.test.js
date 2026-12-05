@@ -729,3 +729,34 @@ test('C81 C101 V23 only a command word or a script file names a hook, never an a
   ];
   for (const [command, label] of cases) assert.equal(hookLabel(command), label, command);
 });
+
+test('C96 C106 V24 an explicit-indent keep block of blank lines keeps its line breaks', async () => {
+  const { parseFrontmatter } = await import('../src/listings.js');
+  const desc = (yaml) => parseFrontmatter(`---\nname: x\ndescription: ${yaml}---\n`).description;
+  // PyYAML 6 output for the same documents.
+  assert.equal(desc('|+1\n\n'), '\n');
+  assert.equal(desc('|+1\n\n\n'), '\n\n');
+  assert.equal(desc('>+2\n\n'), '\n');
+  assert.equal(desc('|-1\n\n'), '');
+  assert.equal(desc('|1\n\n'), '');
+  assert.equal(desc('|+1\n   \n'), '  \n');
+});
+
+test('C81 C101 V25 an unknown wrapper flag ends naming, so its value never becomes a name', async () => {
+  const { hookLabel } = await import('../src/settings.js');
+  const cases = [
+    ['uv run --index-url https://skliveABCXY@pypi.example.com mytool', 'uv'],
+    ['npx --registry https://skliveABCXY@host pkg', 'npx'],
+    ['uv run --env-file skliveABCXY tool', 'uv'],
+    ['npx -y cowsay hi', 'cowsay'],
+    ['uvx --quiet ruff check', 'ruff'],
+    [`sh -ec 'env FOO=1 real-tool x'`, 'real-tool'],
+    [`bash -euo pipefail -c 'real-tool --check'`, 'real-tool'],
+    [`bash -O extglob -c 'real-tool'`, 'real-tool'],
+    [`bash +e -c 'real-tool'`, 'real-tool'],
+    ['bash --rcfile skliveABCXY -c real-tool', 'real-tool'],
+    ['${X} skliveABCXY; tool', 'tool'],
+    ['uv --weird skliveABCXY; tool', 'tool'],
+  ];
+  for (const [command, label] of cases) assert.equal(hookLabel(command), label, command);
+});

@@ -156,22 +156,30 @@ const SCRIPT_EXT = /\.(?:py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl|php|lua)$/u;
 const WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'env', 'exec', 'command', 'nohup', 'time', 'timeout',
   'python', 'python3', 'node', 'bun', 'deno', 'ruby', 'perl', 'npx', 'uvx', 'uv']);
 // Subcommands that keep a wrapper's next word in command position (`uv run tool`).
-const WRAPPER_SUBCOMMANDS = { uv: new Set(['run', 'tool']), bun: new Set(['run', 'x']), deno: new Set(['run']) };
+const WRAPPER_SUBCOMMANDS = { uv: new Set(['run', 'tool']) };
 
 const INTERPRETERS = /^(?:node|deno|bun|python[0-9.]*|ruby|perl|php)$/u;
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash']);
 const SAFE_LABEL = /^[\w.@+-]{1,80}$/u;
 // Numbers and `timeout` durations (`5`, `5s`, `0.5m`) are arguments, never names.
 const DURATION = /^\d+(?:\.\d+)?[smhd]?$/u;
-const WRAPPER_VALUE_FLAGS = {
-  env: new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string']),
-  exec: new Set(['-a']),
-  timeout: new Set(['-k', '--kill-after', '-s', '--signal']),
-  nice: new Set(['-n', '--adjustment']),
-  uv: new Set(['--with', '--python', '-p', '--from', '--directory', '--project']),
-  uvx: new Set(['--with', '--python', '-p', '--from']),
-  run: new Set(['--with', '--python', '-p', '--from', '--directory', '--project']),
-  npx: new Set(['-p', '--package']),
+// Flags a wrapper takes before its command. A value flag's next word is its value; a flag in
+// neither list may take a value, so the next word is unknown and naming stops at the wrapper.
+const SHELL_FLAGS = { value: ['--rcfile', '--init-file'], bool: ['--norc', '--noprofile', '--login', '--posix', '--noediting', '--restricted'] };
+const WRAPPER_FLAGS = {
+  sh: SHELL_FLAGS,
+  bash: SHELL_FLAGS,
+  zsh: SHELL_FLAGS,
+  dash: SHELL_FLAGS,
+  env: { value: ['-u', '--unset', '-C', '--chdir', '-S', '--split-string'], bool: ['-i', '--ignore-environment', '-0', '--null', '-v', '--debug'] },
+  exec: { value: ['-a'], bool: ['-c', '-l'] },
+  command: { value: [], bool: ['-p', '-v', '-V'] },
+  nohup: { value: [], bool: [] },
+  time: { value: [], bool: ['-p', '-v'] },
+  timeout: { value: ['-k', '--kill-after', '-s', '--signal'], bool: ['--foreground', '--preserve-status', '-v', '--verbose'] },
+  npx: { value: ['-p', '--package'], bool: ['-y', '--yes', '-q', '--quiet'] },
+  uvx: { value: ['--with', '--python', '-p', '--from'], bool: ['-q', '--quiet', '--isolated', '--offline'] },
+  uv: { value: ['--with', '--python', '-p', '--from', '--directory', '--project'], bool: ['-q', '--quiet', '--no-project', '--isolated', '--frozen', '--locked', '--offline'] },
 };
 
 // Split a command the way sh does for words: quotes and backslashes group, and `; & | ( ) < >`
@@ -240,6 +248,10 @@ export function hookLabel(command, depth = 0) {
   // file among them can name the hook.
   let programSeen = false;
   let subcommandAt = -1;
+  // Set by a wrapper flag of unknown arity; reset at the next operator.
+  let ambiguous = false;
+  // Index in `words` where the current simple command starts: wrappers do not reach past `;`.
+  let commandStart = 0;
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
     if (token.op) {
@@ -249,32 +261,48 @@ export function hookLabel(command, depth = 0) {
         lastInterpreter = false;
         shellArgs = false;
         programSeen = false;
+        ambiguous = false;
+        commandStart = words.length;
       }
       if (/^[<>]/u.test(token.op) && tokens[i + 1] && tokens[i + 1].word !== undefined) i += 1;
       continue;
     }
     if (shellArgs) continue;
     const word = token.word;
-    const prev = words[words.length - 1];
+    const prev = words.length > commandStart ? words[words.length - 1] : undefined;
     const prevBase = prev && base(prev);
     // After an interpreter, only a script file can name the hook: inline code, module names and
     // flag arguments (`-W ignore`, `-pe '...'`) are skipped.
     if (lastInterpreter && !word.startsWith('-') && !SCRIPT_EXT.test(word)) continue;
-    // A wrapper flag that takes a value (`env -u NAME`, `timeout -k 5s`): the value is never a name.
-    if (prevBase && Object.hasOwn(WRAPPER_VALUE_FLAGS, prevBase) && WRAPPER_VALUE_FLAGS[prevBase].has(word) && !programSeen) {
-      i += 1;
-      continue;
-    }
-    // `-c` may be clustered with other shell options (`-ec`, `-lc`, `-xec`).
-    if (/^-[A-Za-z]*c[A-Za-z]*$/u.test(word) && prevBase && SHELLS.has(prevBase)) {
-      const code = tokens[i + 1];
-      if (code && code.word !== undefined) {
-        if (depth < 2) inner.push(hookLabel(code.word, depth + 1));
-        shellArgs = true;
-        i += 1;
+    const flags = prevBase && !programSeen && Object.hasOwn(WRAPPER_FLAGS, prevBase) ? WRAPPER_FLAGS[prevBase] : null;
+    const shell = prevBase && SHELLS.has(prevBase);
+    if (flags && (word.startsWith('-') || (shell && word.startsWith('+'))) && word.length > 1) {
+      if (word.includes('=')) continue;
+      if (shell && /^[-+][A-Za-z]+$/u.test(word)) {
+        // `-c` may be clustered with other shell options (`-ec`, `-lc`, `-xec`); `-o NAME`,
+        // `-O NAME` and `+o NAME` take the next word as their value.
+        if (word.startsWith('-') && word.includes('c')) {
+          const code = tokens[i + 1];
+          if (code && code.word !== undefined) {
+            if (depth < 2) inner.push(hookLabel(code.word, depth + 1));
+            shellArgs = true;
+            i += 1;
+          }
+        } else if (/[oO]/u.test(word)) {
+          i += 1;
+        }
+        continue;
       }
+      if (flags.value.includes(word)) {
+        i += 1;
+        continue;
+      }
+      if (flags.bool.includes(word)) continue;
+      // An unknown flag may take the next word as its value: stop naming this command here.
+      ambiguous = true;
       continue;
     }
+    if (ambiguous) continue;
     if (word === '' || word.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/u.test(word) || DURATION.test(word)) continue;
     if (programSeen && !SCRIPT_EXT.test(word)) continue;
     if (prevBase && subcommandAt !== words.length && Object.hasOwn(WRAPPER_SUBCOMMANDS, prevBase) && WRAPPER_SUBCOMMANDS[prevBase].has(word)) {
@@ -282,8 +310,8 @@ export function hookLabel(command, depth = 0) {
       continue;
     }
     words.push(word);
-    // A program that is not a wrapper, or one hidden behind a variable (`$SHELL`), ends the names.
-    if (!WRAPPERS.has(base(word)) || (word.startsWith('$') && !word.includes('/'))) programSeen = true;
+    // A program that is not a wrapper (a `$SHELL` variable included) ends the names.
+    if (!WRAPPERS.has(base(word))) programSeen = true;
     if (INTERPRETERS.test(base(word))) lastInterpreter = true;
     else if (SCRIPT_EXT.test(word)) lastInterpreter = false;
   }
